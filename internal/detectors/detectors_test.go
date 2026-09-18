@@ -205,9 +205,9 @@ rules:
 
 // TestDetect_HysteresisHoldsActiveBetweenThresholds walks one detector's
 // confidence 0.85 -> 0.60 -> 0.25 against a fixture rule crossing the
-// default active (0.70) and inactive (0.30) thresholds, and checks the
-// "Teams generic title without mic" flicker never reads Inactive until
-// confidence actually drops below inactiveThreshold.
+// default active (0.70) and inactive (0.30) thresholds, and checks that a
+// dip below activeThreshold while the mic is still held never reads
+// Inactive until confidence actually drops below inactiveThreshold.
 //
 // The middle step (0.60) uses a mic-only match rather than a window-only
 // one: in rules.go, hasWindowMatch requires the matching window's own
@@ -215,7 +215,8 @@ rules:
 // checks, so any observation that credits Window necessarily credits
 // Process too (0.25+0.60=0.85, never 0.60 alone). Mic evidence has no such
 // coupling (matchesAny only looks at the mic-in-use list), so it is what
-// isolates the middle confidence value here.
+// isolates the middle confidence value here - and, since issue #2, it is
+// also the signal the hold depends on.
 func TestDetect_HysteresisHoldsActiveBetweenThresholds(t *testing.T) {
 	const hysteresisRuleYAML = `
 rules:
@@ -371,4 +372,79 @@ func TestOSSnapshot_ReturnsCallablePlatformFunctions(t *testing.T) {
 	names := snap.ProcessNames()
 	_ = snap.AppsUsingMicrophone(names)
 	_ = snap.AppsUsingWebcam(names)
+}
+
+// TestDetect_HysteresisReleasesWhenDeviceReleased is the regression test
+// for issue #2 against the shipped rules and default thresholds: a Teams
+// call ends, the mic is released, but the main Teams window is left on a
+// tab whose title still matches the generic "| Microsoft Teams" include
+// pattern. That idle shape scores process 0.20 + window 0.40 = 0.60 -
+// above the 0.30 floor - and used to be held active forever, keeping the
+// light red until Teams was closed. The hold now also requires the app to
+// still hold a capture device, so the detector must read inactive on the
+// very first poll after the mic goes; the engine's exit debounce takes it
+// from there.
+//
+// The second half pins the behaviour the hold exists for: mid-call the
+// meeting window disappears but the mic is still held, and that must still
+// read active.
+func TestDetect_HysteresisReleasesWhenDeviceReleased(t *testing.T) {
+	cfg, err := rules.Default()
+	if err != nil {
+		t.Fatalf("load default rules: %v", err)
+	}
+
+	const teamsPID = 10
+	procNames := map[uint32]string{teamsPID: "ms-teams.exe"}
+	meeting := platform.WindowInfo{PID: teamsPID, Title: "Meeting with Sharon Rimer | Microsoft Teams"}
+	calendar := platform.WindowInfo{PID: teamsPID, Title: "Calendar | Contoso | Microsoft Teams"}
+	// Teams always keeps this excluded utility window open (see rules.yaml);
+	// it keeps the process visible without contributing window evidence.
+	meetUtility := platform.WindowInfo{PID: teamsPID, Title: "Meet | Microsoft Teams"}
+
+	teamsMic := []string{"MSTeams_8wekyb3d8bbwe"}
+
+	clock := time.Now()
+	now := func() time.Time { return clock }
+
+	byApp := map[string]*Detector{}
+	for _, det := range New(cfg, 0.70, 0.30, allEnabled, fakeSnapshot(nil, nil, nil, nil), now) {
+		d, ok := det.(*Detector)
+		if !ok {
+			t.Fatalf("detector is %T, want *Detector", det)
+		}
+		byApp[d.App()] = d
+	}
+	if byApp["teams"] == nil {
+		t.Fatal("no teams detector built from the shipped rules")
+	}
+
+	steps := []struct {
+		name      string
+		app       string
+		snap      Snapshot
+		wantState model.CallState
+		wantConf  float64
+	}{
+		// Teams: in call, then leave with the client parked on Calendar.
+		{"teams in call", "teams", fakeSnapshot([]platform.WindowInfo{meeting}, procNames, teamsMic, nil), model.StateActive, 0.85},
+		{"teams call ended, calendar tab open", "teams", fakeSnapshot([]platform.WindowInfo{calendar}, procNames, nil, nil), model.StateInactive, 0.60},
+		{"teams still idle next poll", "teams", fakeSnapshot([]platform.WindowInfo{calendar}, procNames, nil, nil), model.StateInactive, 0.60},
+		// Teams: a mid-call dip (window gone, mic held) must still hold.
+		{"teams back in call", "teams", fakeSnapshot([]platform.WindowInfo{meeting}, procNames, teamsMic, nil), model.StateActive, 0.85},
+		{"teams meeting window hidden, mic held", "teams", fakeSnapshot([]platform.WindowInfo{meetUtility}, procNames, teamsMic, nil), model.StateActive, 0.45},
+	}
+
+	for _, step := range steps {
+		clock = clock.Add(time.Second)
+		d := byApp[step.app]
+		d.snapshot = step.snap
+		got := d.Detect(context.Background())
+		if diff := got.Confidence - step.wantConf; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("%s: Confidence = %v, want %v", step.name, got.Confidence, step.wantConf)
+		}
+		if got.State != step.wantState {
+			t.Errorf("%s: State = %v, want %v (signals %+v)", step.name, got.State, step.wantState, got.Signals)
+		}
+	}
 }

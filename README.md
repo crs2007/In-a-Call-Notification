@@ -572,7 +572,7 @@ important ones and their defaults:
 | `topics.availability` | `desktop-presence/{device_id}/availability` | `online` / `offline`, with an MQTT last-will. Same topic-name rules as `topics.state`. |
 | `allowed_networks` | *(empty — publishes nothing)* | Rules matched by `ssids`, `bssids`, `cidrs` or `gateways`. **Only `cidrs` currently matches anything** — `ssids`/`bssids`/`gateways` are accepted by the schema but not yet implemented on any platform; a rule relying on them alone fails config validation. A CIDR shorter than `/8` (IPv4) or `/32` (IPv6), such as `0.0.0.0/0`, is rejected; one shorter than `/16` or `/48` (e.g. `10.0.0.0/8`) is accepted but logs a warning, and the tray marks the rule "(wide rule)". See [Privacy](#privacy). |
 | `detectors.<teams\|zoom\|slack>.enabled` | `true` | Turn individual app detectors on or off. |
-| `detection.active_threshold` / `.inactive_threshold` | `0.70` / `0.30` | Confidence needed to enter / leave the `active` state. |
+| `detection.active_threshold` / `.inactive_threshold` | `0.70` / `0.30` | Confidence needed to enter the `active` state, and the floor it may dip to without leaving it. The hold also requires the app to still hold the microphone or webcam, so a client left open after a call (Teams on its Calendar tab scores 0.60) goes dark as soon as the mic is released. |
 | `detection.enter_debounce_seconds` / `.exit_debounce_seconds` | `2` / `8` | Asymmetric on purpose: quick to light up, slow to go dark. |
 | `poll.detect_seconds` / `.network_seconds` | `2` / `10` | How often signals and the current network are sampled. |
 | `poll.heartbeat_seconds` | `60` | State re-publish interval; Home Assistant expires the entity after 1.5× this. |
