@@ -87,6 +87,7 @@ type Options struct {
 	Logger       *slog.Logger
 	ConfigPath   string
 	LogPath      string
+	Version      string
 	PollInterval time.Duration // default 2s
 	Dialog       Dialog
 	Startup      Startup
@@ -221,6 +222,9 @@ func (a *app) buildMenu() {
 	if a.opts.LogPath != "" {
 		m.Add("Open logs", func() { openFile(a.opts.LogPath) })
 	}
+	m.Add("Version "+a.opts.Version+" — GitHub", func() {
+		openFile("https://github.com/crs2007/In-a-Call-Notification")
+	})
 	// Remove() posts the platform's quit signal, which makes Run() return to
 	// the caller — main.go shuts the supervisor down from there, so quitting
 	// from the tray still publishes "offline" instead of just vanishing.
@@ -308,6 +312,8 @@ func stateLabel(s engine.Status) string {
 		return "● Detection paused"
 	}
 	switch s.State {
+	case model.StateRinging:
+		return fmt.Sprintf("● Ringing — %s (%s)", s.App, s.Direction)
 	case model.StateActive:
 		app := s.App
 		if app == "" {
@@ -370,6 +376,8 @@ func statusTooltip(s engine.Status, brokerConnected bool) string {
 		call = "detection paused"
 	} else if s.State == model.StateUnknown {
 		call = "starting"
+	} else if s.State == model.StateRinging {
+		call = "ringing (" + title(s.App) + ", " + s.Direction + ")"
 	} else if s.State == model.StateActive {
 		app := s.App
 		if app == "" {
@@ -582,6 +590,10 @@ type trayIconState struct {
 // connectivity in a persistent badge, so neither signal can hide the other.
 func iconFor(s engine.Status, brokerConnected bool) trayIconState {
 	state := trayIconState{brokerConnected: brokerConnected}
+	if s.State == model.StateRinging && !s.Paused {
+		state.color = colorYellow
+		return state
+	}
 	if s.State == model.StateActive && !s.Paused {
 		state.color = colorRed
 		return state
@@ -600,6 +612,14 @@ func iconFor(s engine.Status, brokerConnected bool) trayIconState {
 
 // iconPNG renders the call-state broadcast glyph plus a green/red MQTT badge.
 func iconPNG(state trayIconState) []byte {
+	return renderIconPNG(state, 22, true)
+}
+
+func ApplicationIconPNG() []byte {
+	return renderIconPNG(trayIconState{color: colorGray}, 64, false)
+}
+
+func renderIconPNG(state trayIconState, size int, showBadge bool) []byte {
 	rgba := map[iconColor]color.RGBA{
 		colorGray:   {R: 140, G: 140, B: 140, A: 255},
 		colorGreen:  {R: 34, G: 197, B: 94, A: 255},
@@ -607,8 +627,8 @@ func iconPNG(state trayIconState) []byte {
 		colorRed:    {R: 239, G: 68, B: 68, A: 255},
 	}[state.color]
 
-	const size = 22
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	scale := 22.0 / float64(size)
 
 	const (
 		cx              = 4.5
@@ -624,10 +644,10 @@ func iconPNG(state trayIconState) []byte {
 		for x := 0; x < size; x++ {
 			hits := 0
 			for sy := 0; sy < samples; sy++ {
-				py := float64(y) + (float64(sy)+0.5)/float64(samples)
+				py := (float64(y) + (float64(sy)+0.5)/float64(samples)) * scale
 				dy := cy - py
 				for sx := 0; sx < samples; sx++ {
-					px := float64(x) + (float64(sx)+0.5)/float64(samples)
+					px := (float64(x) + (float64(sx)+0.5)/float64(samples)) * scale
 					dx := px - cx
 
 					d2 := dx*dx + dy*dy
@@ -663,10 +683,14 @@ func iconPNG(state trayIconState) []byte {
 	if state.brokerConnected {
 		badge = color.RGBA{R: 34, G: 197, B: 94, A: 255}
 	}
-	for y := 14; y < size; y++ {
-		for x := 14; x < size; x++ {
-			dx := float64(x) + 0.5 - 17.5
-			dy := float64(y) + 0.5 - 17.5
+	for y := 0; showBadge && y < size; y++ {
+		for x := 0; x < size; x++ {
+			px, py := (float64(x)+0.5)*scale, (float64(y)+0.5)*scale
+			if px < 14 || py < 14 {
+				continue
+			}
+			dx := px - 17.5
+			dy := py - 17.5
 			d2 := dx*dx + dy*dy
 			switch {
 			case d2 <= 3.6*3.6:

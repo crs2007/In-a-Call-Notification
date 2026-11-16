@@ -285,6 +285,21 @@ func resolveRelative(baseDir, path string) string {
 // Parse defaults and validates an in-memory configuration. Load is the usual
 // entry point; Parse exists so that tests need no temporary files.
 func Parse(raw []byte) (*Config, error) {
+	return parse(raw, true)
+}
+
+func parse(raw []byte, persist bool) (*Config, error) {
+	cfg, err := decode(raw, persist)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func decode(raw []byte, persist bool) (*Config, error) {
 	cfg := Defaults()
 	if err := yaml.Unmarshal(raw, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -309,9 +324,10 @@ func Parse(raw []byte) (*Config, error) {
 	cfg.MQTT.TLS.CertFile = expandField("mqtt.tls.cert_file", cfg.MQTT.TLS.CertFile)
 	cfg.MQTT.TLS.KeyFile = expandField("mqtt.tls.key_file", cfg.MQTT.TLS.KeyFile)
 
-	cfg.applyDerivedDefaults()
-	if err := cfg.Validate(); err != nil {
-		return nil, err
+	if persist {
+		cfg.applyDerivedDefaults()
+	} else {
+		cfg.applyDerivedDefaultsWithSuffix(readOnlyInstallSuffix)
 	}
 	return cfg, nil
 }
@@ -350,6 +366,10 @@ func Defaults() *Config {
 // applyDerivedDefaults fills in values that depend on the host or on other
 // fields, and can therefore only be computed after parsing.
 func (c *Config) applyDerivedDefaults() {
+	c.applyDerivedDefaultsWithSuffix(installSuffix)
+}
+
+func (c *Config) applyDerivedDefaultsWithSuffix(suffix func() string) {
 	if c.App.DeviceID == "" || strings.EqualFold(c.App.DeviceID, "auto") {
 		c.App.DeviceID = autoDeviceID()
 	} else {
@@ -361,7 +381,7 @@ func (c *Config) applyDerivedDefaults() {
 		// The suffix keeps two installs with the same device id (duplicate
 		// hostnames, two user sessions) from taking over each other's broker
 		// session. Topics keep the plain device id.
-		c.MQTT.ClientID = "callmqtt-" + c.App.DeviceID + "-" + installSuffix()
+		c.MQTT.ClientID = "callmqtt-" + c.App.DeviceID + "-" + suffix()
 	}
 	if c.Logging.File == "" {
 		if dir, err := os.UserConfigDir(); err == nil {

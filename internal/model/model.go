@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// CallState is the answer to the only question CallMQTT asks.
+// CallState describes the detected call lifecycle.
 type CallState string
 
 const (
@@ -21,6 +21,9 @@ const (
 
 	// StateInactive means the user is demonstrably not in a call.
 	StateInactive CallState = "inactive"
+
+	// StateRinging includes incoming alerts and outgoing dialing/waiting.
+	StateRinging CallState = "ringing"
 
 	// StateActive means the user is in a call.
 	StateActive CallState = "active"
@@ -43,6 +46,7 @@ type Signal struct {
 type DetectionResult struct {
 	App        string
 	State      CallState
+	Direction  string // incoming/outgoing when known; never a caller identity
 	Confidence float64
 	Reasons    []string
 	Timestamp  time.Time

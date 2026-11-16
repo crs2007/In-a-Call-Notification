@@ -26,6 +26,7 @@ func runUI(ctx context.Context, sup *supervisor.Supervisor, log *slog.Logger, co
 		Logger:     log,
 		ConfigPath: configPath,
 		LogPath:    logPath,
+		Version:    version,
 		Dialog:     brokerDialog,
 		Startup:    loginItem,
 		Permission: trayPermission(),

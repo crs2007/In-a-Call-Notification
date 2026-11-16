@@ -50,7 +50,7 @@ func TestDiscoveryPayloadIsStable(t *testing.T) {
   "object_id": "callmqtt_sharon-pc_call",
   "device_class": "sound",
   "state_topic": "desktop-presence/sharon-pc/call",
-  "value_template": "{{ 'None' if value_json.state == 'unknown' else value_json.state }}",
+  "value_template": "{{ 'None' if value_json.state == 'unknown' else 'inactive' if value_json.state == 'ringing' else value_json.state }}",
   "payload_on": "active",
   "payload_off": "inactive",
   "availability_topic": "desktop-presence/sharon-pc/availability",
@@ -132,6 +132,28 @@ func TestValueTemplateDeclaresEveryStateTheAgentPublishes(t *testing.T) {
 	if !strings.Contains(d.ValueTemplate, wantMapping) {
 		t.Errorf("value_template %q does not map %q to %q; Home Assistant would ignore the startup announcement", d.ValueTemplate, model.StateUnknown, haPayloadNone)
 	}
+	if !strings.Contains(d.ValueTemplate, "'inactive' if value_json.state == 'ringing'") {
+		t.Fatal("ringing must map to off rather than retaining the previous on state")
+	}
+}
+
+func TestStatusDiscoverySharesAvailabilityAndDevice(t *testing.T) {
+	cfg := testConfig(t)
+	status := BuildStatusDiscovery(cfg, "test")
+	binary := BuildDiscovery(cfg, "test")
+	if StatusDiscoveryTopic(cfg) != "homeassistant/sensor/sharon-pc/call_status/config" ||
+		status.UniqueID != "callmqtt_sharon-pc_call_status" || status.ObjectID != status.UniqueID ||
+		status.StateTopic != binary.StateTopic || status.AvailabilityTopic != binary.AvailabilityTopic ||
+		status.ExpireAfter != binary.ExpireAfter || status.Device.Identifiers[0] != binary.Device.Identifiers[0] {
+		t.Fatalf("status discovery contract: %+v", status)
+	}
+	body, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "payload_on") || strings.Contains(string(body), "device_class") {
+		t.Fatal("text sensor must not inherit binary sensor configuration", string(body))
+	}
 }
 
 // The payload is the only thing that leaves the machine. Nothing resembling a
@@ -184,5 +206,24 @@ func TestInactivePayloadOmitsApp(t *testing.T) {
 	}
 	if strings.Contains(string(body), `"app"`) {
 		t.Errorf("inactive payload should omit app, got %s", body)
+	}
+}
+
+func TestRingingPayloadPublishesDirectionWithoutCallIdentity(t *testing.T) {
+	body, err := json.Marshal(Payload{Device: "test", State: "ringing", Direction: "outgoing", App: "teams", Confidence: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["direction"] != "outgoing" || fields["state"] != "ringing" || fields["app"] != "teams" {
+		t.Fatal(string(body))
+	}
+	for _, field := range []string{"call_id", "caller", "recipient", "title", "content"} {
+		if _, ok := fields[field]; ok {
+			t.Fatalf("private field %s on wire", field)
+		}
 	}
 }

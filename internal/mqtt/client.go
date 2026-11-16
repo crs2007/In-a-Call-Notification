@@ -63,6 +63,7 @@ type Payload struct {
 	// machine in a room.
 	Device     string    `json:"device"`
 	State      string    `json:"state"`
+	Direction  string    `json:"direction,omitempty"`
 	App        string    `json:"app,omitempty"`
 	Apps       []string  `json:"apps,omitempty"`
 	Confidence float64   `json:"confidence"`

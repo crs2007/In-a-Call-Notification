@@ -59,7 +59,13 @@ func (m *Machine) Update(r Resolved, now time.Time) (model.CallState, bool) {
 		return m.effective, false
 	}
 
-	if now.Sub(m.since) < m.debounceFor(m.candidate) {
+	// Explicit ringing events should not wait behind heuristic debounce. In
+	// particular, a cancelled or answered ring must clear on the next poll.
+	delay := m.debounceFor(m.candidate)
+	if m.candidate == model.StateRinging || m.effective == model.StateRinging {
+		delay = 0
+	}
+	if now.Sub(m.since) < delay {
 		return m.effective, false
 	}
 

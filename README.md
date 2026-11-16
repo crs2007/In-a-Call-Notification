@@ -24,12 +24,19 @@ not yet live-confirmed through Home Assistant) are in place, but Teams and Slack
 have no macOS rules yet — they need recordings of real calls on a Mac — so the
 macOS build does not report Teams or Slack calls. The [FAQ](#faq--troubleshooting) explains how you can help.
 
+On Windows, Teams also reports incoming and outgoing call attempts as
+`ringing`, with a direction attribute, so Home Assistant can alert you before a
+call is answered.
+The new ringing event timing still needs live validation; see
+[Teams ringing detection](#teams-ringing-detection).
+
 ## Table of Contents
 
 - [Why](#why)
 - [Privacy](#privacy)
 - [What Home Assistant sees](#what-home-assistant-sees)
 - [Home Assistant Integration](#home-assistant-integration)
+- [Teams ringing detection](#teams-ringing-detection)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
@@ -43,7 +50,8 @@ There is no vendor-neutral desktop API that says "the user is currently in a
 call". In a Call Notification combines several weak local signals — running
 processes, window titles, and which app currently holds the microphone — into a
 confidence score, debounces it, and publishes a single reliable `active` /
-`inactive` state.
+`inactive` state. For Teams, local call events also distinguish the `ringing`
+phase before a call connects.
 
 **A false positive is the worst failure mode.** A light that turns red when
 you're merely listening to music, or that stays red after the call ended, makes
@@ -52,10 +60,11 @@ than over-trigger.
 
 ## Privacy
 
-Everything runs locally. The agent publishes only the call state, the app name
-and a confidence score. It never publishes meeting titles, participant names or
-any conversation content. It publishes nothing at all while off an allowed
-network.
+Everything runs locally. The agent publishes call state, app, confidence,
+call direction when known, and device/network metadata. Teams call IDs are used
+only to track local events; raw log lines, call IDs, meeting titles, participant
+names and conversation content are never published. It publishes nothing at all
+while off an allowed network.
 
 **Network matching today is by local subnet (CIDR) only.** The config schema
 also accepts `ssids`, `bssids` and `gateways` in `allowed_networks`, but no
@@ -116,7 +125,11 @@ With MQTT discovery enabled (the default) that becomes a
 `binary_sensor.callmqtt_<device_id>_call` entity in Home Assistant — `on`
 while `state` is `active`, with `app`, `confidence` and `network` as
 attributes — plus an availability topic so the sensor goes `unavailable`
-instead of lying if the machine dies mid-call. What to set up on the Home
+instead of lying if the machine dies mid-call. A second entity,
+`sensor.callmqtt_<device_id>_call_status`, exposes `unknown`, `inactive`,
+`ringing` or `active`, with `direction: incoming` or `direction: outgoing` when
+known. The existing binary sensor stays `off` during ringing, so existing busy
+light automations continue to follow answered calls. What to set up on the Home
 Assistant side, and an automation to drive a light from it, are in
 [Home Assistant Integration](#home-assistant-integration).
 
@@ -163,23 +176,26 @@ is: a broker, the MQTT integration, and one automation.
 
 ### What appears
 
-Once the agent connects it publishes a retained discovery message to
-`homeassistant/binary_sensor/<device_id>/call/config`, and Home Assistant
-creates:
+Once the agent connects it publishes retained discovery messages to
+`homeassistant/binary_sensor/<device_id>/call/config` and
+`homeassistant/sensor/<device_id>/call_status/config`, and Home Assistant
+creates two entities on the same device:
 
 | | |
 | --- | --- |
 | Device | **In a Call Notification `<device_id>`** (manufacturer *In a Call Notification*, model *Desktop call presence*) |
-| Entity | `binary_sensor.callmqtt_<device_id>_call`, device class `sound` — shown as **Detected** / **Clear** |
-| State | `on` while the payload's `state` is `active`, `off` while `inactive`, `unknown` while it is `unknown` (the agent has just started and not decided yet — at most one exit debounce, about 8 s) |
-| Attributes | `app`, `confidence`, `network`, `device`, `timestamp` (from the same JSON payload) |
+| Binary sensor | `binary_sensor.callmqtt_<device_id>_call`, device class `sound` — shown as **Detected** / **Clear** |
+| Binary state | `on` while the payload's `state` is `active`, `off` while `inactive` or `ringing`, `unknown` while it is `unknown` (the agent has just started and not decided yet — at most one exit debounce, about 8 s) |
+| Status sensor | `sensor.callmqtt_<device_id>_call_status` — `unknown`, `inactive`, `ringing` or `active` |
+| Attributes | `app`, `confidence`, `network`, `device`, `timestamp`, plus `direction` when known (from the same JSON payload) |
 | Availability | `online` / `offline` on the availability topic, with an MQTT last-will; the entity also expires to `unavailable` if no state arrives for 1.5 × `poll.heartbeat_seconds` (90 s by default) |
 
-The discovery message is re-sent on every reconnect, so if you delete the
+The discovery messages are re-sent on every reconnect, so if you delete either
 entity in Home Assistant, restarting the agent brings it back. Set
-`mqtt.discovery.enabled: false` if you would rather define the sensor
-yourself — if you do, keep the `unknown` → `None` mapping in the
-`value_template` (`{{ 'None' if value_json.state == 'unknown' else value_json.state }}`),
+`mqtt.discovery.enabled: false` if you would rather define the sensors
+yourself — for the binary sensor, map `ringing` to `inactive` and keep the
+`unknown` → `None` mapping in the `value_template`
+(`{{ 'None' if value_json.state == 'unknown' else ('inactive' if value_json.state == 'ringing' else value_json.state) }}`),
 or Home Assistant will ignore the agent's startup announcement and a
 retained `active` left by a crash mid-call will keep the entity `on` until
 the agent decides otherwise.
@@ -245,6 +261,38 @@ The syntax above needs Home Assistant 2024.10 or newer; on older versions
 use `trigger:` / `platform: state` / `service:` instead of `triggers:` /
 `trigger: state` / `action:`.
 
+### Alert on ringing
+
+Use the status sensor to flash a light for either incoming or outgoing calls.
+Replace `my_laptop` with your device ID and `light.office_alert` with your light:
+
+```yaml
+alias: Teams ringing alert
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: sensor.callmqtt_my_laptop_call_status
+    to: ringing
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.office_alert
+    data:
+      flash: short
+```
+
+To alert only for incoming calls, add a condition before `actions`:
+
+```yaml
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.attributes.get('direction') == 'incoming' }}"
+```
+
+Use a separate light from the persistent busy light if you want each automation
+to control its own indicator. An already active call takes priority over another
+call ringing, so that a second call cannot turn off the busy indicator.
+
 ### Checking it works
 
 - Run `callmqtt --simulate` on the PC (`.\callmqtt.exe --simulate` on Windows)
@@ -255,6 +303,30 @@ use `trigger:` / `platform: state` / `service:` instead of `triggers:` /
   or `homeassistant/binary_sensor/#` to see the discovery config.
 - If nothing arrives at all, it is almost always `allowed_networks` — see
   [FAQ / Troubleshooting](#faq--troubleshooting).
+
+## Teams ringing detection
+
+Ringing detection starts automatically when the Teams detector is enabled; no
+Teams API token or additional configuration is needed. It reads newly appended
+events from the Windows Teams logs under
+`%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs\MSTeams_*.log`.
+Incoming call events set `state: ringing` and `direction: incoming`; outgoing
+call attempts set `state: ringing` and `direction: outgoing`. For outgoing calls,
+`ringing` includes dialing and waiting for an answer: it does not prove that the
+remote device is audibly ringing.
+
+The watcher starts at the end of existing logs, follows log rotation, tracks
+calls separately, and clears calls when Teams exits. Unanswered ringing expires
+after two minutes if no end event arrives. Starting or restarting the agent
+during ringing does not replay the old incoming/outgoing event, so that attempt
+may be missed. If logs are unavailable or cannot be read, the existing window
+and microphone detection continues to detect active calls.
+
+These are undocumented Teams log messages. Teams updates can change their
+format, and buffering can delay events. Incoming, outgoing, active and ended
+markers have been observed locally, but live ringing latency and all answer,
+decline and cancellation paths still need validation. Ringing support currently
+applies to Teams; Zoom and Slack continue to report active/inactive.
 
 ## Installation
 
@@ -284,6 +356,10 @@ The executables are not code-signed yet, so the first launch may show a
 Windows SmartScreen "Windows protected your PC" prompt: click **More info**,
 then **Run anyway**. Verifying the checksum first is what makes that a safe
 click.
+
+Double-click `callmqtt.exe` to begin. The Windows tray app opens a native setup
+wizard before starting detection when the config is missing or incomplete;
+a valid existing config starts the tray directly.
 
 ### macOS
 
@@ -322,7 +398,8 @@ Assistant. Install it now if you want to help — see the FAQ entry on `--probe`
 
 4. Open the app once. With no config yet it writes a starter one to
    `~/Library/Application Support/callmqtt/config.yaml`, shows a message
-   saying so, and exits. Then follow [Quick Start](#quick-start).
+   saying so, and exits. Then follow
+   [macOS and manual setup](#macos-and-manual-setup).
 
 The app lives in the menu bar (no Dock icon). It asks for the **Screen
 Recording** permission so it can read window titles; see
@@ -358,13 +435,62 @@ scripts/package-macos.sh 0.0.0-dev
 
 ## Quick Start
 
-1. Start the app once. On Windows, double-click `callmqtt.exe`; on macOS,
-   open **In a Call Notification** from `/Applications`. With no config yet,
-   it writes a starter one — `%APPDATA%\callmqtt\config.yaml` on Windows,
-   `~/Library/Application Support/callmqtt/config.yaml` on macOS — shows a
-   message saying so, and exits. (From a terminal, `.\callmqtt.exe init`
-   does the same and prints the next steps; on macOS run
-   `"/Applications/In a Call Notification.app/Contents/MacOS/callmqtt" init`.)
+### Windows setup wizard
+
+Start `callmqtt.exe` by double-clicking it. For a missing or incomplete config,
+the Windows tray app guides you through four pages:
+
+1. **Broker:** enter Host, Port, username and password. The password field is
+   masked and accepts either a literal password or `${CALLMQTT_MQTT_PASSWORD}`;
+   setup checks that a referenced environment variable is available. Prefer
+   an environment reference: a literal is stored in the private default user
+   AppData config, not encrypted or in a new credential store. Enable TLS if
+   needed and use **Browse** for CA, client certificate and key paths. Setup
+   checks regular-file availability, not certificate contents at finish.
+
+2. **Networks:** explicitly select the current subnets you trust, or add
+   multiple rules using **Name** and **CIDR**, removing any you do not want.
+   Detected candidates start unselected unless covered by existing approved
+   rules. Subnets are not unique network identities; see [Privacy](#privacy).
+
+3. **Options:** choose Teams, Zoom and Slack detectors, Home Assistant
+   discovery, and **Start At Login**.
+
+4. **Review:** optionally run the asynchronous connection test (five-second
+   timeout). It runs only while the current network matches an allowed rule
+   and neither publishes messages nor changes broker state. To finish without
+   a successful test, tick **Save without a successful connection test**.
+   Saving writes the config and immediately starts the tray; **Cancel** exits
+   normally without changing the config.
+
+With discovery enabled and the broker reachable on an allowed network,
+`binary_sensor.callmqtt_<device_id>_call` appears in Home Assistant. Broker
+setup and a ready-made automation are in
+[Home Assistant Integration](#home-assistant-integration). To test the
+automation without joining a real call, run `.\callmqtt.exe --simulate`;
+unlike the wizard's connection test, simulation publishes call states, still
+only on allowed networks.
+
+### macOS and manual setup
+
+The setup wizard is Windows tray GUI only, and is triggered by a missing or
+incomplete config, not by a valid config that happens to match an old starter
+template. On macOS, with a headless build, or if you prefer editing YAML,
+start from a starter config instead:
+
+1. Create the starter config. On macOS, open **In a Call Notification** from
+   `/Applications` once: with no config yet, it writes one to
+   `~/Library/Application Support/callmqtt/config.yaml`, shows a message
+   saying so, and exits. From a terminal, `init` writes it on either OS
+   (`%APPDATA%\callmqtt\config.yaml` on Windows) and prints the next steps; it
+   never runs the wizard:
+
+   ```powershell
+   .\callmqtt.exe init
+   ```
+
+   On macOS run
+   `"/Applications/In a Call Notification.app/Contents/MacOS/callmqtt" init`.
 
 2. Edit that file. The minimum you must change is the broker and the network
    you want to publish from:
@@ -401,13 +527,15 @@ scripts/package-macos.sh 0.0.0-dev
    `keychain:` references work on macOS only. On Windows use
    `${CALLMQTT_MQTT_PASSWORD}` as shown above.
 
-3. Start the agent. A tray icon appears (in the menu bar on macOS); the menu
-   shows what it detects and whether it is publishing. Tick **Start at login**
-   to keep it running, or run `callmqtt startup enable` (on macOS this installs
-   a per-user LaunchAgent, `~/Library/LaunchAgents/io.github.crs2007.callmqtt.plist`).
-   On macOS the tray checkbox takes effect at your next login, so it never
-   starts a second copy next to the one you are using; `startup enable` from
-   a terminal also starts it straight away.
+3. Start the agent. With a headless build, run `--validate-config` first to
+   check the edited file. A tray icon appears (in the menu bar on macOS); the
+   menu shows what it detects and whether it is publishing. Tick **Start at
+   login** to keep it running, or run `callmqtt startup enable` (on macOS this
+   installs a per-user LaunchAgent,
+   `~/Library/LaunchAgents/io.github.crs2007.callmqtt.plist`). On macOS the
+   tray checkbox takes effect at your next login, so it never starts a second
+   copy next to the one you are using; `startup enable` from a terminal also
+   starts it straight away.
 
    ```powershell
    .\callmqtt.exe
@@ -435,7 +563,7 @@ important ones and their defaults:
 | --- | --- | --- |
 | `app.device_id` | `auto` (from hostname) | Appears in the MQTT topics and the Home Assistant entity id. With `auto`, a hostname containing no ASCII letters or digits (for example Hebrew, Cyrillic or CJK) yields `unknown-host`. If several such machines share one broker, set `app.device_id` explicitly on each so their topics and entities don't collide. |
 | `mqtt.host` / `mqtt.port` | — / `1883` | Broker address. `host` is required: a host name or IP only (IPv6 literals allowed), no scheme or port. |
-| `mqtt.username` / `mqtt.password` | — | Broker credentials. `password` may be `${ENV_VAR}`, or on macOS only `keychain:callmqtt` (the Keychain item with service `callmqtt` and account = `mqtt.username`; see [Quick Start](#quick-start)). |
+| `mqtt.username` / `mqtt.password` | — | Broker credentials. `password` may be `${ENV_VAR}`, or on macOS only `keychain:callmqtt` (the Keychain item with service `callmqtt` and account = `mqtt.username`; see [macOS and manual setup](#macos-and-manual-setup)). |
 | `mqtt.client_id` | `callmqtt-<device_id>-<6 hex>` | MQTT client id. The 6-hex suffix is a random per-install id stored in `install_id` next to the config (`%APPDATA%\callmqtt\install_id` on Windows, `~/Library/Application Support/callmqtt/install_id` on macOS), so machines with duplicate hostnames, or two sessions, don't take over each other's broker session. Topics and the Home Assistant entity use the plain `device_id`, without the suffix. The client id changes once when you upgrade; the old persistent session is left orphaned on the broker, which is harmless. |
 | `mqtt.qos` / `mqtt.retain` | `1` / `true` | Publish options for state messages. |
 | `mqtt.tls.enabled` | `false` | Enable TLS to the broker (`insecure_skip_verify` also available). |
@@ -507,10 +635,26 @@ the reasons. Fix it by allowing the exact subnet you are on (the tray's
 a range like `10.0.0.0/8` also matches hotel, office and hotspot networks.
 
 **Double-clicking `callmqtt.exe` seems to do nothing.**
-It should never be silent: with no config it writes a starter one and says
-where; any other startup failure is shown in a message box. If you truly see
-nothing, SmartScreen may have blocked the launch — see
+With a missing or incomplete config, the Windows tray app opens the four-page
+setup wizard before detection starts; a valid existing config bypasses it.
+If you truly see nothing, SmartScreen may have blocked the launch — see
 [Installation](#installation) — or check `%APPDATA%\callmqtt\callmqtt.log`.
+
+**Can I set up offline, or cancel without changing anything?**
+Yes. The review connection test is optional, has a five-second timeout, and
+only runs on a currently allowed network. It publishes nothing. Select
+**Save without a successful connection test** to save offline and start the
+tray; normal runtime still publishes only on permitted networks. **Cancel**
+exits normally, leaving the config unchanged and creating no reset archive.
+
+**My config is malformed or has an advanced setting error.**
+The tray app shows a native recovery screen. Use **Open Config** to repair the
+YAML, then **Retry**. **Restore Backup** is offered when a valid `.bak` exists.
+For a readable original, confirmed **Reset And Set Up** starts fresh setup;
+the original is archived as `.bak-*` only when setup successfully finishes,
+never on cancel, and the existing `.bak` is preserved. Access errors do not
+offer reset: fix the file or folder permissions and retry. Manual editing and
+headless `--validate-config` remain available.
 
 **`--once` / `--validate-config` print nothing (Windows).**
 The release binary is a Windows GUI app (no console window), so it cannot
@@ -534,7 +678,8 @@ the `unknown-host` device id.
 **The log warns that my MQTT password is written in the config.**
 Set `mqtt.password: ${CALLMQTT_MQTT_PASSWORD}` and define that environment
 variable for your user instead of storing the secret in plain text. On macOS
-use `keychain:callmqtt` instead (see [Quick Start](#quick-start)); an
+use `keychain:callmqtt` instead (see
+[macOS and manual setup](#macos-and-manual-setup)); an
 environment variable does not reach an app started from Finder or at login.
 
 **macOS: the light didn't turn on during a call.**

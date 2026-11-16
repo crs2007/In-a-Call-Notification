@@ -55,6 +55,33 @@ func TestIconPNG(t *testing.T) {
 	}
 }
 
+func TestApplicationIconPNG(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(ApplicationIconPNG()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Dx() != 64 || img.Bounds().Dy() != 64 {
+		t.Fatalf("expected 64x64 application artwork, got %v", img.Bounds())
+	}
+	visible, transparent := false, false
+	for row := 0; row < 64; row++ {
+		for column := 0; column < 64; column++ {
+			pixel := color.NRGBAModel.Convert(img.At(column, row)).(color.NRGBA)
+			if pixel.A == 0 {
+				transparent = true
+				continue
+			}
+			visible = true
+			if pixel.R != pixel.G || pixel.G != pixel.B {
+				t.Fatal("application artwork must not show a colored broker-status badge")
+			}
+		}
+	}
+	if !visible || !transparent {
+		t.Fatal("application artwork should have a visible glyph on a transparent background")
+	}
+}
+
 func TestStatusTooltip(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -65,6 +92,7 @@ func TestStatusTooltip(t *testing.T) {
 		{"active and connected", engine.Status{State: model.StateActive, App: "teams"}, true, "In a Call Notification | On call: yes (Teams) | MQTT: connected"},
 		{"active and disconnected", engine.Status{State: model.StateActive, App: "teams"}, false, "In a Call Notification | On call: yes (Teams) | MQTT: disconnected"},
 		{"inactive", engine.Status{State: model.StateInactive}, true, "In a Call Notification | On call: not on a call | MQTT: connected"},
+		{"ringing", engine.Status{State: model.StateRinging, App: "teams", Direction: "incoming"}, true, "In a Call Notification | On call: ringing (Teams, incoming) | MQTT: connected"},
 		{"paused", engine.Status{State: model.StateActive, Paused: true}, false, "In a Call Notification | On call: detection paused | MQTT: disconnected"},
 		{"starting", engine.Status{State: model.StateUnknown}, false, "In a Call Notification | On call: starting | MQTT: disconnected"},
 	}

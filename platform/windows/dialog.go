@@ -133,8 +133,8 @@ const (
 	idUser   = 103
 	idPass   = 104
 
-	dialogWidth  = 340
-	dialogHeight = 240
+	dialogWidth  = 500
+	dialogHeight = 390
 )
 
 type wndClassExW struct {
@@ -167,9 +167,11 @@ type msgT struct {
 // controls it needs to read back, and the outcome the caller gets once the
 // message loop returns.
 type dialog struct {
-	fields    BrokerFields
-	result    BrokerFields
-	confirmed bool
+	fields      BrokerFields
+	result      BrokerFields
+	confirmed   bool
+	font        uintptr
+	headingFont uintptr
 
 	hwnd               uintptr
 	hostEdit, portEdit uintptr
@@ -219,6 +221,18 @@ func (d *dialog) show() error {
 	if err != nil {
 		return fmt.Errorf("encode window title: %w", err)
 	}
+	face, _ := windows.UTF16PtrFromString("Segoe UI")
+	fontHeight, headingHeight := int32(-16), int32(-22)
+	d.font, _, err = setupCreateFont.Call(uintptr(fontHeight), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
+	if d.font == 0 {
+		return fmt.Errorf("create broker dialog font: %w", err)
+	}
+	defer setupDeleteObject.Call(d.font)
+	d.headingFont, _, err = setupCreateFont.Call(uintptr(headingHeight), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
+	if d.headingFont == 0 {
+		return fmt.Errorf("create broker dialog heading font: %w", err)
+	}
+	defer setupDeleteObject.Call(d.headingFont)
 
 	x, y := centered(dialogWidth, dialogHeight)
 	style := uintptr(wsOverlapped | wsCaption | wsSysMenu)
@@ -262,43 +276,50 @@ func (d *dialog) show() error {
 // is fixed and hand-tuned rather than computed: this is the one dialog in
 // the product, not a form builder.
 func (d *dialog) buildControls(hinstance uintptr) {
-	label := func(text string, y int32) {
+	label := func(text string, id int, x, y int32, width int32) uintptr {
 		p, _ := windows.UTF16PtrFromString(text)
 		className, _ := windows.UTF16PtrFromString("STATIC")
-		procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(p)),
+		hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(p)),
 			uintptr(wsChild|wsVisible),
-			20, uintptr(y), 90, 20,
-			d.hwnd, 0, hinstance, 0)
+			uintptr(x), uintptr(y), uintptr(width), 24,
+			d.hwnd, uintptr(id), hinstance, 0)
+		setupSendMessage.Call(hwnd, setupSendFont, d.font, 1)
+		return hwnd
 	}
 	edit := func(id int, y int32, extraStyle uintptr) uintptr {
 		className, _ := windows.UTF16PtrFromString("EDIT")
 		hwnd, _, _ := procCreateWindowExW.Call(wsExClientEdge,
 			uintptr(unsafe.Pointer(className)), 0,
 			uintptr(wsChild|wsVisible|wsTabStop|wsBorder)|extraStyle,
-			120, uintptr(y), 190, 22,
+			132, uintptr(y), 324, 28,
 			d.hwnd, uintptr(id), hinstance, 0)
+		setupSendMessage.Call(hwnd, setupSendFont, d.font, 1)
 		return hwnd
 	}
-	button := func(text string, id int, x int32, style uintptr) {
+	button := func(text string, id int, x int32, y int32, style uintptr) {
 		p, _ := windows.UTF16PtrFromString(text)
 		className, _ := windows.UTF16PtrFromString("BUTTON")
-		procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(p)),
-			uintptr(wsChild|wsVisible|wsTabStop)|style,
-			uintptr(x), 170, 90, 26,
+		hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(p)),
+			uintptr(wsChild|wsVisible|wsTabStop|themeOwnerDraw)|style,
+			uintptr(x), uintptr(y), 96, 32,
 			d.hwnd, uintptr(id), hinstance, 0)
+		setupSendMessage.Call(hwnd, setupSendFont, d.font, 1)
 	}
 
-	label("Broker host", 20)
-	d.hostEdit = edit(idHost, 18, esAutoHScroll)
-	label("Port", 55)
-	d.portEdit = edit(idPort, 53, esAutoHScroll)
-	label("Username", 90)
-	d.userEdit = edit(idUser, 88, esAutoHScroll)
-	label("Password", 125)
-	d.passEdit = edit(idPass, 123, esAutoHScroll|esPassword)
+	heading := label("Broker connection", themeTitleID, 24, 22, 432)
+	setupSendMessage.Call(heading, setupSendFont, d.headingFont, 1)
+	label("Used to publish your call status to the MQTT broker.", themeSubtitleID, 24, 59, 432)
+	label("Host", 0, 24, 111, 96)
+	d.hostEdit = edit(idHost, 108, esAutoHScroll)
+	label("Port", 0, 24, 151, 96)
+	d.portEdit = edit(idPort, 148, esAutoHScroll)
+	label("Username", 0, 24, 191, 96)
+	d.userEdit = edit(idUser, 188, esAutoHScroll)
+	label("Password", 0, 24, 231, 96)
+	d.passEdit = edit(idPass, 228, esAutoHScroll|esPassword)
 
-	button("OK", idOK, 130, bsDefPushButton)
-	button("Cancel", idCancel, 230, bsPushButton)
+	button("OK", idOK, 252, 298, bsDefPushButton)
+	button("Cancel", idCancel, 360, 298, bsPushButton)
 }
 
 func (d *dialog) setFields(f BrokerFields) {
@@ -337,6 +358,9 @@ func (d *dialog) cancel() {
 }
 
 func dialogWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if result, handled := themeWindowMessage(hwnd, msg, wParam, lParam, 96, 0, 0); handled {
+		return result
+	}
 	switch msg {
 	case wmCommand:
 		id := int(wParam & 0xffff)
@@ -355,6 +379,8 @@ func dialogWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			d.cancel()
 		}
 		return 0
+	case 0x0400:
+		return 0x534b0000 | idOK
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
 		return 0

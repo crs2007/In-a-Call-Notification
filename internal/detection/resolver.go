@@ -12,8 +12,9 @@ import (
 // Resolved is the whole machine's opinion at one instant, before debouncing.
 type Resolved struct {
 	State      model.CallState
-	App        string   // the most confident active app, empty when not active
-	Apps       []string // every active app, so two simultaneous calls are reported honestly
+	Direction  string
+	App        string   // the most confident app in the resolved active/ringing state
+	Apps       []string // all apps in that state; answered calls take precedence
 	Confidence float64
 	Reasons    []string
 }
@@ -32,12 +33,16 @@ func Resolve(results []model.DetectionResult) Resolved {
 		return Resolved{State: model.StateUnknown}
 	}
 
-	// Deterministic ordering: most confident first, then alphabetical, so the
+	// Deterministic ordering: answered calls, then ringing, then confidence
+	// and alphabetical order, so the
 	// reported app never depends on detector registration order or map
 	// iteration.
 	ordered := make([]model.DetectionResult, len(results))
 	copy(ordered, results)
 	sort.SliceStable(ordered, func(i, j int) bool {
+		if priority(ordered[i].State) != priority(ordered[j].State) {
+			return priority(ordered[i].State) > priority(ordered[j].State)
+		}
 		if ordered[i].Confidence != ordered[j].Confidence {
 			return ordered[i].Confidence > ordered[j].Confidence
 		}
@@ -51,20 +56,24 @@ func Resolve(results []model.DetectionResult) Resolved {
 		if r.State != model.StateUnknown {
 			known = true
 		}
-		if r.State != model.StateActive {
+		if r.State != model.StateActive && r.State != model.StateRinging {
 			continue
+		}
+		if resolved.State != model.StateUnknown && r.State != resolved.State {
+			continue // an answered call takes precedence over another ringing call
 		}
 
 		resolved.Apps = append(resolved.Apps, r.App)
-		if resolved.State != model.StateActive {
-			resolved.State = model.StateActive
+		if resolved.State == model.StateUnknown {
+			resolved.State = r.State
+			resolved.Direction = r.Direction
 			resolved.App = r.App
 			resolved.Confidence = r.Confidence
 			resolved.Reasons = r.Reasons
 		}
 	}
 
-	if resolved.State == model.StateActive {
+	if resolved.State == model.StateActive || resolved.State == model.StateRinging {
 		return resolved
 	}
 	if known {
@@ -75,4 +84,15 @@ func Resolve(results []model.DetectionResult) Resolved {
 		resolved.Reasons = ordered[0].Reasons
 	}
 	return resolved
+}
+
+func priority(state model.CallState) int {
+	switch state {
+	case model.StateActive:
+		return 2
+	case model.StateRinging:
+		return 1
+	default:
+		return 0
+	}
 }

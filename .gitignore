@@ -15,6 +15,12 @@
 go.work
 go.work.sum
 
+# Local call-state captures can contain private window titles
+/testdata/probe/*-ringing.txt
+
+# Locally installed third-party Copilot skills
+/.github/skills/
+
 # Local config & secrets — NEVER commit
 config.yaml
 config.local.yaml

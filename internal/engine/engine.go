@@ -32,6 +32,7 @@ type Publisher interface {
 // Status is a snapshot for the tray and for `callmqtt diagnose`.
 type Status struct {
 	State       model.CallState
+	Direction   string
 	App         string
 	Apps        []string
 	Confidence  float64
@@ -183,9 +184,10 @@ func payloadFromStatus(deviceID string, s Status) mqtt.Payload {
 	}
 	// The app is only meaningful while a call is in progress. Naming the last
 	// app seen on an inactive payload would be misleading.
-	if s.State == model.StateActive {
+	if s.State == model.StateActive || s.State == model.StateRinging {
 		p.App = s.App
 		p.Apps = s.Apps
+		p.Direction = s.Direction
 	}
 	return p
 }
@@ -248,6 +250,7 @@ func (e *Engine) evaluate(ctx context.Context, now time.Time) {
 	}
 	newStatus := Status{
 		State:           state,
+		Direction:       resolved.Direction,
 		App:             resolved.App,
 		Apps:            resolved.Apps,
 		Confidence:      resolved.Confidence,
@@ -259,6 +262,17 @@ func (e *Engine) evaluate(ctx context.Context, now time.Time) {
 		LastChange:      lastChange,
 		Paused:          e.paused.Load(),
 		EvaluatedAt:     now,
+	}
+	// While a heuristic transition is debouncing, keep the metadata of the
+	// effective state rather than attaching the next call's direction to it.
+	if state != resolved.State {
+		newStatus.App, newStatus.Apps, newStatus.Direction = e.status.App, e.status.Apps, e.status.Direction
+	}
+	if state != model.StateActive && state != model.StateRinging {
+		newStatus.App, newStatus.Apps, newStatus.Direction = "", nil, ""
+	}
+	if newStatus.App != e.status.App || newStatus.Direction != e.status.Direction {
+		e.pending = true
 	}
 	e.status = copyStatus(newStatus)
 	e.evaluated = true
