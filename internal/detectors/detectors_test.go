@@ -387,24 +387,31 @@ func TestOSSnapshot_ReturnsCallablePlatformFunctions(t *testing.T) {
 // very first poll after the mic goes; the engine's exit debounce takes it
 // from there.
 //
-// The second half pins the behaviour the hold exists for: mid-call the
-// meeting window disappears but the mic is still held, and that must still
-// read active.
+// The rest pins the behaviour the hold exists for: mid-call the meeting
+// window disappears (Teams) or the user switches the browser to another tab
+// so the Meet title is gone (the mic alone scores 0.50), but the mic is
+// still held, and that must still read active.
 func TestDetect_HysteresisReleasesWhenDeviceReleased(t *testing.T) {
 	cfg, err := rules.DefaultFor("windows")
 	if err != nil {
 		t.Fatalf("load default rules: %v", err)
 	}
 
-	const teamsPID = 10
-	procNames := map[uint32]string{teamsPID: "ms-teams.exe"}
+	const (
+		teamsPID  = 10
+		chromePID = 20
+	)
+	procNames := map[uint32]string{teamsPID: "ms-teams.exe", chromePID: "chrome.exe"}
 	meeting := platform.WindowInfo{PID: teamsPID, Title: "Meeting with Sharon Rimer | Microsoft Teams"}
 	calendar := platform.WindowInfo{PID: teamsPID, Title: "Calendar | Contoso | Microsoft Teams"}
 	// Teams always keeps this excluded utility window open (see rules.yaml);
 	// it keeps the process visible without contributing window evidence.
 	meetUtility := platform.WindowInfo{PID: teamsPID, Title: "Meet | Microsoft Teams"}
+	meetTab := platform.WindowInfo{PID: chromePID, Title: "Meet - abc-defg-hij - Google Chrome"}
+	otherTab := platform.WindowInfo{PID: chromePID, Title: "Inbox - Gmail - Google Chrome"}
 
 	teamsMic := []string{"MSTeams_8wekyb3d8bbwe"}
+	chromeMic := []string{`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`}
 
 	clock := time.Now()
 	now := func() time.Time { return clock }
@@ -417,8 +424,10 @@ func TestDetect_HysteresisReleasesWhenDeviceReleased(t *testing.T) {
 		}
 		byApp[d.App()] = d
 	}
-	if byApp["teams"] == nil {
-		t.Fatal("no teams detector built from the shipped rules")
+	for _, app := range []string{"teams", "meet"} {
+		if byApp[app] == nil {
+			t.Fatalf("no %s detector built from the shipped rules", app)
+		}
 	}
 
 	steps := []struct {
@@ -435,6 +444,11 @@ func TestDetect_HysteresisReleasesWhenDeviceReleased(t *testing.T) {
 		// Teams: a mid-call dip (window gone, mic held) must still hold.
 		{"teams back in call", "teams", fakeSnapshot([]platform.WindowInfo{meeting}, procNames, teamsMic, nil), model.StateActive, 0.85},
 		{"teams meeting window hidden, mic held", "teams", fakeSnapshot([]platform.WindowInfo{meetUtility}, procNames, teamsMic, nil), model.StateActive, 0.45},
+
+		// Meet: in call, switch tab (mic held), then leave (title lingers).
+		{"meet in call", "meet", fakeSnapshot([]platform.WindowInfo{meetTab}, procNames, chromeMic, nil), model.StateActive, 0.75},
+		{"meet other tab in front, mic held", "meet", fakeSnapshot([]platform.WindowInfo{otherTab}, procNames, chromeMic, nil), model.StateActive, 0.50},
+		{"meet left, title lingers, mic released", "meet", fakeSnapshot([]platform.WindowInfo{meetTab}, procNames, nil, nil), model.StateInactive, 0.25},
 	}
 
 	for _, step := range steps {

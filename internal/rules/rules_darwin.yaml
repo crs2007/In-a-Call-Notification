@@ -7,11 +7,12 @@
 #
 # Status: Zoom has fixture-backed patterns (idle, music-playing,
 # zoom-open-no-call, zoom-in-call). Teams and Slack were not installed when
-# the captures were taken, so they are declared with NO patterns: the app
-# names exist (a config.yaml that enables teams/zoom/slack is valid on both
-# OSes) but nothing can ever score for them. Still awaiting captures:
+# the captures were taken, and no Meet call has been captured on a Mac, so
+# those three are declared with NO patterns: the app names exist (a
+# config.yaml that enables teams/zoom/slack/meet is valid on both OSes) but
+# nothing can ever score for them. Still awaiting captures:
 # teams-open-no-call, teams-in-call, teams-in-call-muted,
-# slack-open-no-huddle, slack-huddle.
+# slack-open-no-huddle, slack-huddle, and the meet-* set (see the meet entry).
 #
 # What differs from Windows (see platform/darwin):
 #   - process names are executable base names without ".exe"
@@ -80,3 +81,17 @@ rules:
       # not flip the state; it ends when the meeting window and mic are
       # gone (process only = 0.20).
   - app: slack
+  # Google Meet in a browser. Declared with NO patterns, like teams/slack:
+  # there is no Mac capture of a Meet call yet, and every pattern here must
+  # come from one. The Windows rule (rules.yaml) scores tab title + browser
+  # mic; on macOS both need confirming by capture before they can be ported:
+  #   - the browser process names as macOS reports them (the zoom captures
+  #     show proc=Google Chrome for Chrome's windows);
+  #   - the tab title shape, which needs Screen Recording to be visible at
+  #     all - without it Meet has only the mic to go on, and the mic alone
+  #     must never start a call (voice typing, other web calls);
+  #   - the browser's Core Audio mic owner bundle ID while in a Meet call.
+  # Awaiting captures: meet-landing-page, meet-lobby, meet-in-call,
+  # meet-left, taken with `callmqtt --probe` in Chrome (and ideally Safari,
+  # whose WebKit GPU/WebContent helpers may own the mic instead).
+  - app: meet

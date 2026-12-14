@@ -24,7 +24,7 @@ func TestSetupInputAndSummary(t *testing.T) {
 	fields := platformwindows.SetupFields{
 		Broker:               platformwindows.BrokerFields{Host: " broker.local ", Port: 1883},
 		UsePasswordReference: true, PasswordReference: "${SETUP_TEST_PASSWORD}",
-		Teams: true, Discovery: true,
+		Teams: true, Meet: true, Discovery: true,
 		ManualNetworks: []platformwindows.SetupManualNetwork{{Name: "Home", CIDR: "192.168.20.0/24"}},
 	}
 	settings, tls, err := setupInput(session, fields, true)
@@ -35,10 +35,13 @@ func TestSetupInputAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.MQTT.Host != "broker.local" || cfg.MQTT.Password != os.Getenv("SETUP_TEST_PASSWORD") || !cfg.Detectors["teams"].Enabled || cfg.Detectors["zoom"].Enabled {
+	if cfg.MQTT.Host != "broker.local" || cfg.MQTT.Password != os.Getenv("SETUP_TEST_PASSWORD") || !cfg.Detectors["teams"].Enabled || cfg.Detectors["zoom"].Enabled || !cfg.Detectors["meet"].Enabled {
 		t.Fatal("setup inputs not applied")
 	}
 	summary := setupSummary(cfg, false, path)
+	if !strings.Contains(summary, "Apps: teams, meet\r\n") {
+		t.Fatalf("review should list exactly the checked apps: %q", summary)
+	}
 	if !strings.Contains(summary, path) || !strings.Contains(summary, "Home") || strings.Contains(summary, cfg.MQTT.Password) || strings.Contains(summary, "SETUP_TEST_PASSWORD") {
 		t.Fatalf("unexpected review text: %s", summary)
 	}

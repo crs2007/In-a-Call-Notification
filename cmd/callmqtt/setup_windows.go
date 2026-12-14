@@ -115,7 +115,8 @@ func setupOptions(session *onboarding.Session, f flags) platformwindows.SetupOpt
 		TLS: cfg.MQTT.TLS.Enabled, CAFile: cfg.MQTT.TLS.CAFile,
 		CertFile: cfg.MQTT.TLS.CertFile, KeyFile: cfg.MQTT.TLS.KeyFile,
 		Teams: settings.Detectors["teams"], Zoom: settings.Detectors["zoom"],
-		Slack: settings.Detectors["slack"], Discovery: settings.Discovery,
+		Slack: settings.Detectors["slack"], Meet: settings.Detectors["meet"],
+		Discovery:         settings.Discovery,
 		PasswordReference: session.Draft.PasswordReference(),
 	}
 	initial.UsePasswordReference = initial.PasswordReference != ""
@@ -273,7 +274,7 @@ func setupInput(session *onboarding.Session, fields platformwindows.SetupFields,
 			return next, config.TLS{}, err
 		}
 	}
-	next.Detectors["teams"], next.Detectors["zoom"], next.Detectors["slack"] = fields.Teams, fields.Zoom, fields.Slack
+	next.Detectors["teams"], next.Detectors["zoom"], next.Detectors["slack"], next.Detectors["meet"] = fields.Teams, fields.Zoom, fields.Slack, fields.Meet
 	next.Discovery = fields.Discovery
 	tls := session.Draft.Config.MQTT.TLS
 	tls.Enabled, tls.CAFile, tls.CertFile, tls.KeyFile = fields.TLS, fields.CAFile, fields.CertFile, fields.KeyFile
@@ -303,7 +304,7 @@ func setupSummary(cfg *config.Config, login bool, path string) string {
 	}
 	text.WriteString("\r\nApps: ")
 	var apps []string
-	for _, name := range []string{"teams", "zoom", "slack"} {
+	for _, name := range []string{"teams", "zoom", "slack", "meet"} {
 		if cfg.Detectors[name].Enabled {
 			apps = append(apps, name)
 		}
