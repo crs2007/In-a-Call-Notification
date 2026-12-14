@@ -66,6 +66,11 @@ func TestFirstLaunchPackagedGUI(t *testing.T) {
 		if findFirstLaunchWindow(child.proc.Pid, platformwindows.SetupWindowClass, appTitle) != 0 {
 			t.Fatal("valid config reopened setup")
 		}
+		// Only top-level windows receive TaskbarCreated, the broadcast that
+		// lets the icon come back after explorer.exe restarts.
+		if parent, _, _ := procGetAncestor.Call(tray, gaParent); parent != firstLaunchDesktop() {
+			t.Fatal("tray window is not top-level, so its icon is lost when explorer.exe restarts")
+		}
 		child.assertAlive(t)
 		postMessage(tray, wmClose)
 		child.waitExit(t)
@@ -475,6 +480,8 @@ var (
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 	procGetDlgItemTextW          = user32.NewProc("GetDlgItemTextW")
 	procPostMessageW             = user32.NewProc("PostMessageW")
+	procGetAncestor              = user32.NewProc("GetAncestor")
+	procGetDesktopWindow         = user32.NewProc("GetDesktopWindow")
 	firstLaunchGetDlgItem        = user32.NewProc("GetDlgItem")
 	firstLaunchSendTimeout       = user32.NewProc("SendMessageTimeoutW")
 )
@@ -483,7 +490,13 @@ const (
 	dialogClass  = "#32770" // the class every MessageBox window has
 	staticTextID = 0xFFFF   // control id MessageBox gives its text
 	wmClose      = 0x0010
+	gaParent     = 1
 )
+
+func firstLaunchDesktop() uintptr {
+	hwnd, _, _ := procGetDesktopWindow.Call()
+	return hwnd
+}
 
 // findDialog returns the first top-level dialog titled title that belongs to
 // pid, or 0. The pid check keeps a developer's own running copy of the app,
