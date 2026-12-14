@@ -35,9 +35,7 @@ type teamsEvent struct {
 // Parse only lifecycle markers, never names, titles, phone numbers or content.
 // IDs stay inside the tracker and are never copied into DetectionResult.
 func parseTeamsEvent(line string) (teamsEvent, bool) {
-	line = strings.TrimPrefix(line, "\ufeff")
-	stamp := teamsTimestamp.FindString(line)
-	at, err := time.Parse(time.RFC3339Nano, stamp)
+	at, err := parseTeamsTimestamp(line)
 	if err != nil {
 		return teamsEvent{}, false
 	}
@@ -64,6 +62,42 @@ func parseTeamsEvent(line string) (teamsEvent, bool) {
 	return e, true
 }
 
+func parseTeamsTimestamp(line string) (time.Time, error) {
+	stamp := teamsTimestamp.FindString(strings.TrimPrefix(line, "\ufeff"))
+	return time.Parse(time.RFC3339Nano, stamp)
+}
+
+// Some Teams builds print the UTC clock with the local offset attached. The
+// file name still gives the local time of its first entry. Compare that entry
+// both ways before overriding the offset for this file.
+func teamsPrintsUTC(file *os.File, name string, local *time.Location) (bool, error) {
+	const layout = "2006-01-02_15-04-05"
+	date, _, _ := strings.Cut(strings.TrimPrefix(name, "MSTeams_"), ".")
+	fileClock, err := time.Parse(layout, date)
+	if err != nil {
+		return false, nil
+	}
+	var header [64]byte
+	n, err := file.ReadAt(header[:], 0)
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	at, err := parseTeamsTimestamp(string(header[:n]))
+	if err != nil {
+		return false, nil
+	}
+	labelled := teamsWallClock(at.In(local)).Sub(fileClock).Abs()
+	asUTC := teamsWallClock(teamsWallClock(at).In(local)).Sub(fileClock).Abs()
+	// File names have second precision and may round across a second boundary.
+	return asUTC <= time.Second && labelled > time.Second, nil
+}
+
+// teamsWallClock interprets the displayed clock values of at as UTC.
+func teamsWallClock(at time.Time) time.Time {
+	_, offset := at.Zone()
+	return at.Add(time.Duration(offset) * time.Second).UTC()
+}
+
 type teamsCall struct {
 	state     model.CallState
 	direction string
@@ -72,10 +106,12 @@ type teamsCall struct {
 }
 
 type teamsCursor struct {
-	info     os.FileInfo
-	offset   int64
-	partial  []byte
-	dropping bool
+	info         os.FileInfo
+	offset       int64
+	partial      []byte
+	dropping     bool
+	clockChecked bool
+	printsUTC    bool
 }
 
 // teamsLog is owned by one detector and polled synchronously. It keeps no open
@@ -282,35 +318,7 @@ func (l *teamsLog) read(ctx context.Context, now time.Time, running bool) error 
 		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
 		name := entry.Name()
-		seen[name] = true
-		cursor := l.files[name]
-		if cursor == nil || !os.SameFile(cursor.info, info) || info.Size() < cursor.offset ||
-			(info.Size() == cursor.offset && !info.ModTime().Equal(cursor.info.ModTime())) {
-			cursor = &teamsCursor{info: info}
-			l.files[name] = cursor
-		}
-		if !l.ready {
-			cursor.offset = info.Size()
-			cursor.info = info
-			continue
-		}
-		if info.Size() == cursor.offset {
-			continue
-		}
-		if budget <= 0 {
-			continue
-		}
 		file, err := os.Open(filepath.Join(l.dir, name))
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -318,31 +326,13 @@ func (l *teamsLog) read(ctx context.Context, now time.Time, running bool) error 
 			}
 			return err
 		}
-		count := min(info.Size()-cursor.offset, int64(budget))
-		data, readErr := io.ReadAll(io.NewSectionReader(file, cursor.offset, count))
+		consumed, err := l.readFile(file, name, now, running, budget)
 		file.Close()
-		if readErr != nil {
-			return readErr
+		if err != nil {
+			return err
 		}
-		cursor.offset += int64(len(data))
-		cursor.info = info
-		budget -= len(data)
-		for _, b := range data {
-			if b == '\n' {
-				if !cursor.dropping && running {
-					if event, ok := parseTeamsEvent(string(cursor.partial)); ok && !event.at.Before(l.started) && now.Sub(event.at) <= teamsRingTTL && !event.at.After(now.Add(5*time.Second)) {
-						l.apply(event)
-					}
-				}
-				cursor.partial, cursor.dropping = cursor.partial[:0], false
-			} else if !cursor.dropping {
-				if len(cursor.partial) >= teamsMaxLine {
-					cursor.partial, cursor.dropping = cursor.partial[:0], true
-				} else {
-					cursor.partial = append(cursor.partial, b)
-				}
-			}
-		}
+		seen[name] = true
+		budget -= consumed
 	}
 	for name := range l.files {
 		if !seen[name] {
@@ -351,4 +341,68 @@ func (l *teamsLog) read(ctx context.Context, now time.Time, running bool) error 
 	}
 	l.ready = true
 	return nil
+}
+
+func (l *teamsLog) readFile(file *os.File, name string, now time.Time, running bool, budget int) (int, error) {
+	// On Windows, the directory entry can report a stale size while Teams
+	// keeps the file open for writing. Use metadata from the read handle.
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, err
+	}
+	cursor := l.files[name]
+	if cursor == nil || !os.SameFile(cursor.info, info) || info.Size() < cursor.offset ||
+		(info.Size() == cursor.offset && !info.ModTime().Equal(cursor.info.ModTime())) {
+		cursor = &teamsCursor{info: info}
+		l.files[name] = cursor
+	}
+	if !l.ready {
+		cursor.offset = info.Size()
+		return 0, nil
+	}
+	count := min(info.Size()-cursor.offset, int64(budget))
+	if count <= 0 {
+		return 0, nil
+	}
+	if !cursor.clockChecked {
+		cursor.printsUTC, err = teamsPrintsUTC(file, name, now.Location())
+		if err != nil {
+			return 0, err
+		}
+		cursor.clockChecked = true
+	}
+	data, err := io.ReadAll(io.NewSectionReader(file, cursor.offset, count))
+	if err != nil {
+		return 0, err
+	}
+	cursor.offset += int64(len(data))
+	cursor.info = info
+	for _, b := range data {
+		if b == '\n' {
+			if !cursor.dropping && running {
+				l.applyLine(cursor, now)
+			}
+			cursor.partial, cursor.dropping = cursor.partial[:0], false
+		} else if !cursor.dropping {
+			if len(cursor.partial) >= teamsMaxLine {
+				cursor.partial, cursor.dropping = cursor.partial[:0], true
+			} else {
+				cursor.partial = append(cursor.partial, b)
+			}
+		}
+	}
+	return len(data), nil
+}
+
+func (l *teamsLog) applyLine(cursor *teamsCursor, now time.Time) {
+	event, ok := parseTeamsEvent(string(cursor.partial))
+	if !ok {
+		return
+	}
+	if cursor.printsUTC {
+		event.at = teamsWallClock(event.at)
+	}
+	if !event.at.Before(l.started) && now.Sub(event.at) <= teamsRingTTL && !event.at.After(now.Add(5*time.Second)) {
+		l.apply(event)
+	}
 }

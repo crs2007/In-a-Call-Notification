@@ -111,6 +111,45 @@ func TestTeamsIncomingLifecycleAndDuplicateEnd(t *testing.T) {
 	}
 }
 
+func TestTeamsLogClock(t *testing.T) {
+	location := time.FixedZone("local", 2*60*60)
+	for _, tc := range []struct {
+		name  string
+		shift time.Duration
+	}{
+		{name: "RFC3339"},
+		{name: "UTC clock with local offset", shift: -2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Date(2026, 11, 19, 9, 12, 50, 0, location)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "MSTeams_2026-11-19_09-12-50.08.log")
+			appendLog(t, path, logEvent(start.Add(tc.shift), "reportIncomingCall", callA))
+			l := &teamsLog{dir: dir}
+			poll := func(at time.Time) model.DetectionResult {
+				return l.poll(context.Background(), at, true, idleTeams(at))
+			}
+			if got := poll(start.Add(time.Minute)); got.State != model.StateInactive {
+				t.Fatal("replayed startup ring", got)
+			}
+			ring := start.Add(5 * time.Minute)
+			appendLog(t, path, logEvent(start.Add(time.Second+tc.shift), "reportIncomingCall", callA))
+			appendLog(t, path, logEvent(ring.Add(tc.shift), "reportIncomingCall", callB))
+			if got := poll(ring.Add(time.Second)); got.State != model.StateRinging || got.Direction != "incoming" {
+				t.Fatal("missed fresh incoming call", got)
+			}
+			appendLog(t, path, logEvent(ring.Add(2*time.Second+tc.shift), "reportCallAccepted", callB))
+			if got := poll(ring.Add(3 * time.Second)); got.State != model.StateActive || got.Direction != "incoming" {
+				t.Fatal("missed answer", got)
+			}
+			appendLog(t, path, logEvent(ring.Add(4*time.Second+tc.shift), "reportCallEnded", callB))
+			if got := poll(ring.Add(5 * time.Second)); got.State != model.StateInactive || len(l.calls) != 0 {
+				t.Fatal("missed end or replayed stale ring", got)
+			}
+		})
+	}
+}
+
 func TestTeamsOutgoingRingingOverridesDialingMicrophone(t *testing.T) {
 	for _, marker := range []string{"RequestNewOutgoingCall", "RequestNewOutgoingCallWithOptions"} {
 		t.Run(marker, func(t *testing.T) {
@@ -154,6 +193,23 @@ func TestTeamsRotationPartialLinesAndTruncation(t *testing.T) {
 	}
 	if got := l.poll(context.Background(), at.Add(8*time.Second), true, idleTeams(at)); got.State != model.StateInactive {
 		t.Fatal("truncation", got)
+	}
+}
+
+func TestTeamsReadsRingBeforeWriterCloses(t *testing.T) {
+	l, path, at := newLogHarness(t)
+	writer, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+
+	if _, err := writer.WriteString(logEvent(at.Add(time.Second), "reportIncomingCall", callB)); err != nil {
+		t.Fatal(err)
+	}
+	got := l.poll(context.Background(), at.Add(2*time.Second), true, idleTeams(at))
+	if got.State != model.StateRinging || got.Direction != "incoming" {
+		t.Fatal("missed incoming call while the log was open", got)
 	}
 }
 
