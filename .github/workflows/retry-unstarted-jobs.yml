@@ -1,0 +1,88 @@
+name: Retry jobs that never started
+
+# GitHub-hosted macOS (arm64) runners are sometimes out of capacity. A job
+# that waits too long for one is cancelled with "The job was not acquired by
+# Runner of type hosted even after multiple attempts": no step ran, nothing
+# was tested, yet the CI run (or the release gate) reads as failed and a
+# release can stall half-way (tag pushed, package-macos never ran).
+#
+# When CI or Release finishes as failed, this re-runs its failed jobs - but
+# only if every failure is a job that never started (cancelled with zero
+# steps). If any job actually ran and failed, nothing is retried: a real red
+# build stays red. It retries up to MAX_RETRIES times, waiting for each
+# re-run to finish.
+#
+# Only the first attempt of a run triggers a retry loop (run_attempt == 1),
+# so re-runs started here never start a second, overlapping loop.
+#
+# Safe for pull_request runs from forks: this job never checks out or runs
+# PR code; it only calls the Actions API on an existing run.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: re-run jobs that never got a runner
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: retry-unstarted-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      MAX_RETRIES: "3"
+    steps:
+      - name: Re-run until the stuck jobs get a runner
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Counts, for the run's latest attempt:
+          #   unstarted - cancelled with no steps (never got a runner)
+          #   real      - failed / timed out, or cancelled after steps ran
+          # Skipped jobs (downstream of an unstarted one) count as neither.
+          count_jobs() {
+            gh run view "$RUN_ID" --json jobs --jq '
+              [ ([.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length),
+                ([.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out"
+                    or (.conclusion == "cancelled" and (.steps | length) > 0))] | length)
+              ] | @tsv'
+          }
+
+          for attempt in $(seq 1 "$MAX_RETRIES"); do
+            read -r unstarted real < <(count_jobs)
+            echo "run $RUN_ID: unstarted=$unstarted real_failures=$real"
+            if [ "$real" -gt 0 ]; then
+              echo "A job ran and failed; not retrying."
+              exit 0
+            fi
+            if [ "$unstarted" -eq 0 ]; then
+              echo "No job is waiting on a runner; nothing to retry."
+              exit 0
+            fi
+
+            echo "::notice::Retry $attempt/$MAX_RETRIES: re-running $unstarted job(s) that never got a runner"
+            gh run rerun "$RUN_ID" --failed
+            # Let the new attempt register before watching it.
+            sleep 30
+            gh run watch "$RUN_ID" --interval 30 >/dev/null 2>&1 || true
+
+            conclusion=$(gh run view "$RUN_ID" --json conclusion --jq .conclusion)
+            if [ "$conclusion" = "success" ]; then
+              echo "Run is green after retry $attempt."
+              exit 0
+            fi
+          done
+
+          read -r unstarted real < <(count_jobs)
+          echo "::warning::Run $RUN_ID still not green after $MAX_RETRIES retries (unstarted=$unstarted real_failures=$real); re-run it by hand."
