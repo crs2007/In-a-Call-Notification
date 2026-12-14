@@ -40,6 +40,7 @@ type SetupFields struct {
 	Teams                bool
 	Zoom                 bool
 	Slack                bool
+	Meet                 bool
 	Discovery            bool
 	StartAtLogin         bool
 }
@@ -89,6 +90,7 @@ const (
 	SetupIDSlack                = 132
 	SetupIDDiscovery            = 133
 	SetupIDStartAtLogin         = 134
+	SetupIDMeet                 = 135
 	SetupIDReview               = 140
 	SetupIDTestConnection       = 141
 	SetupIDSkipTest             = 142
@@ -409,9 +411,10 @@ func (dialog *setupDialog) render() {
 		dialog.check("Teams", SetupIDTeams, 26, 177, 400, dialog.fields.Teams)
 		dialog.check("Zoom", SetupIDZoom, 26, 211, 400, dialog.fields.Zoom)
 		dialog.check("Slack", SetupIDSlack, 26, 245, 400, dialog.fields.Slack)
-		dialog.label("INTEGRATIONS", 26, 294, 400)
-		dialog.check("Home Assistant discovery", SetupIDDiscovery, 26, 324, 500, dialog.fields.Discovery)
-		dialog.check("Start at login", SetupIDStartAtLogin, 26, 360, 400, dialog.fields.StartAtLogin)
+		dialog.check("Google Meet (browser)", SetupIDMeet, 26, 279, 400, dialog.fields.Meet)
+		dialog.label("INTEGRATIONS", 26, 328, 400)
+		dialog.check("Home Assistant discovery", SetupIDDiscovery, 26, 358, 500, dialog.fields.Discovery)
+		dialog.check("Start at login", SetupIDStartAtLogin, 26, 394, 400, dialog.fields.StartAtLogin)
 	case 3:
 		dialog.renderReview()
 	}
@@ -595,6 +598,7 @@ func (dialog *setupDialog) capture() {
 		dialog.fields.Teams = dialog.checked(SetupIDTeams)
 		dialog.fields.Zoom = dialog.checked(SetupIDZoom)
 		dialog.fields.Slack = dialog.checked(SetupIDSlack)
+		dialog.fields.Meet = dialog.checked(SetupIDMeet)
 		dialog.fields.Discovery = dialog.checked(SetupIDDiscovery)
 		dialog.fields.StartAtLogin = dialog.checked(SetupIDStartAtLogin)
 	case 3:
@@ -750,7 +754,7 @@ func (dialog *setupDialog) command(id, notification int) {
 		return
 	}
 	if notification == 0x0300 || (notification == 0 && id >= SetupIDUsePasswordReference && id <= SetupIDTLS) ||
-		(notification == 0 && id >= SetupIDTeams && id <= SetupIDStartAtLogin) || (id == SetupIDNetworks && notification == 1) {
+		(notification == 0 && id >= SetupIDTeams && id <= SetupIDMeet) || (id == SetupIDNetworks && notification == 1) {
 		dialog.invalidate()
 	}
 	if notification != 0 {
