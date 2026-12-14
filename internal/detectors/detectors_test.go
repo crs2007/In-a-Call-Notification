@@ -375,7 +375,9 @@ func TestOSSnapshot_ReturnsCallablePlatformFunctions(t *testing.T) {
 }
 
 // TestDetect_HysteresisReleasesWhenDeviceReleased is the regression test
-// for issue #2 against the shipped rules and default thresholds: a Teams
+// for issue #2 against the shipped Windows rules (loaded explicitly, so the
+// test means the same thing on every OS; the darwin Teams rule has no
+// signals yet) and default thresholds: a Teams
 // call ends, the mic is released, but the main Teams window is left on a
 // tab whose title still matches the generic "| Microsoft Teams" include
 // pattern. That idle shape scores process 0.20 + window 0.40 = 0.60 -
@@ -389,7 +391,7 @@ func TestOSSnapshot_ReturnsCallablePlatformFunctions(t *testing.T) {
 // meeting window disappears but the mic is still held, and that must still
 // read active.
 func TestDetect_HysteresisReleasesWhenDeviceReleased(t *testing.T) {
-	cfg, err := rules.Default()
+	cfg, err := rules.DefaultFor("windows")
 	if err != nil {
 		t.Fatalf("load default rules: %v", err)
 	}
