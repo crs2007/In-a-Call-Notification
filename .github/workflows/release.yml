@@ -37,13 +37,14 @@ concurrency:
 
 jobs:
   # The gate runs before the tag is pushed, so a red build never consumes a
-  # version number. Skipped for [skip release] commits (nothing will publish).
+  # version number. It runs on every push, [skip release] commits included:
+  # an `if:` here can only see the whole commit message, and a squash merge
+  # lists every squashed subject in the body, so a body that mentions
+  # "[skip release]" used to skip the gate while `version` (which reads the
+  # subject only) still tagged - v0.2.3 was tagged untested and never
+  # published that way.
   verify:
     name: verify (vet, test, tidy, tray builds)
-    if: >-
-      github.ref_type == 'tag' ||
-      !(contains(github.event.head_commit.message, '[skip release]') ||
-        contains(github.event.head_commit.message, '[no release]'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,19 +83,16 @@ jobs:
   # a red macOS build or a broken .app script never consumes a version either.
   verify-macos:
     name: verify (macOS vet, test, universal .app)
-    if: >-
-      github.ref_type == 'tag' ||
-      !(contains(github.event.head_commit.message, '[skip release]') ||
-        contains(github.event.head_commit.message, '[no release]'))
     uses: ./.github/workflows/macos-checks.yml
 
   version:
     name: compute release tag
     needs: [verify, verify-macos]
+    # Never tag a build the gate did not pass.
     if: >-
       ${{ !cancelled() &&
-      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
-      (needs.verify-macos.result == 'success' || needs.verify-macos.result == 'skipped') }}
+      needs.verify.result == 'success' &&
+      needs.verify-macos.result == 'success' }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.next.outputs.tag }}
