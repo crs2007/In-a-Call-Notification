@@ -39,14 +39,22 @@ func EnableStartup(configPath string) error {
 		return err
 	}
 
-	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE|registry.QUERY_VALUE)
 	if err != nil {
 		return fmt.Errorf("open run key: %w", err)
 	}
 	defer k.Close()
 
-	if err := k.SetStringValue(runValueName, runCommand(exe, configPath)); err != nil {
+	command := runCommand(exe, configPath)
+	if err := k.SetStringValue(runValueName, command); err != nil {
 		return fmt.Errorf("write run value: %w", err)
+	}
+	written, _, err := k.GetStringValue(runValueName)
+	if err != nil {
+		return fmt.Errorf("verify run value: %w", err)
+	}
+	if written != command {
+		return fmt.Errorf("verify run value: wrote %q, read %q", command, written)
 	}
 	return nil
 }

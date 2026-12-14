@@ -47,6 +47,17 @@ func processSuffix() string {
 	return fmt.Sprintf("%06x", os.Getpid()&0xffffff)
 }
 
+func readOnlyInstallSuffix() string {
+	if dir, err := userConfigDir(); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(dir, "callmqtt", "install_id")); err == nil {
+			if suffix := strings.TrimSpace(string(raw)); validSuffix(suffix) {
+				return suffix
+			}
+		}
+	}
+	return processSuffix()
+}
+
 func validSuffix(s string) bool {
 	if len(s) != 6 {
 		return false

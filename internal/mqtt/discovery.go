@@ -32,7 +32,7 @@ const haPayloadNone = "None"
 // out of the JSON payload and maps model.StateUnknown to haPayloadNone;
 // see the ValueTemplate comment in BuildDiscovery for why that mapping
 // must not be simplified away.
-const valueTemplate = "{{ '" + haPayloadNone + "' if value_json.state == '" + string(model.StateUnknown) + "' else value_json.state }}"
+const valueTemplate = "{{ '" + haPayloadNone + "' if value_json.state == '" + string(model.StateUnknown) + "' else 'inactive' if value_json.state == 'ringing' else value_json.state }}"
 
 // discoveryConfig is the Home Assistant MQTT Discovery payload.
 //
@@ -89,9 +89,9 @@ func BuildDiscovery(cfg *config.Config, version string) discoveryConfig {
 		StateTopic:  cfg.Topics.State,
 		// The state topic carries JSON; Home Assistant needs the one field.
 		//
-		// The state field takes three values, not two: "active", "inactive"
-		// and "unknown" (model.StateUnknown — what the agent publishes at
-		// startup, before its state machine has decided anything). Home
+		// Ringing maps to off, preserving answered-call binary semantics.
+		// "unknown" is what the agent publishes at startup, before its
+		// state machine has decided anything. Home
 		// Assistant's binary_sensor only knows payload_on, payload_off and
 		// the literal "None", and a payload matching none of those is
 		// *dropped* — it logs "No matching payload found", leaves the entity
@@ -127,6 +127,40 @@ func BuildDiscovery(cfg *config.Config, version string) discoveryConfig {
 	}
 }
 
+// A text sensor preserves the richer lifecycle while the existing binary
+// sensor continues to mean an answered call only.
+type statusDiscoveryConfig struct {
+	Name              string `json:"name"`
+	UniqueID          string `json:"unique_id"`
+	ObjectID          string `json:"object_id"`
+	StateTopic        string `json:"state_topic"`
+	ValueTemplate     string `json:"value_template"`
+	AvailabilityTopic string `json:"availability_topic"`
+	PayloadAvailable  string `json:"payload_available"`
+	PayloadNotAvail   string `json:"payload_not_available"`
+	ExpireAfter       int    `json:"expire_after"`
+	JSONAttrTopic     string `json:"json_attributes_topic"`
+	Icon              string `json:"icon"`
+	Device            device `json:"device"`
+	Origin            origin `json:"origin"`
+}
+
+func StatusDiscoveryTopic(cfg *config.Config) string {
+	return fmt.Sprintf("%s/sensor/%s/call_status/config", cfg.MQTT.Discovery.Prefix, cfg.App.DeviceID)
+}
+
+func BuildStatusDiscovery(cfg *config.Config, version string) statusDiscoveryConfig {
+	base := BuildDiscovery(cfg, version)
+	return statusDiscoveryConfig{
+		Name: "Call status", UniqueID: "callmqtt_" + cfg.App.DeviceID + "_call_status",
+		ObjectID:   "callmqtt_" + cfg.App.DeviceID + "_call_status",
+		StateTopic: base.StateTopic, ValueTemplate: "{{ value_json.state }}",
+		AvailabilityTopic: base.AvailabilityTopic, PayloadAvailable: base.PayloadAvailable,
+		PayloadNotAvail: base.PayloadNotAvail, ExpireAfter: base.ExpireAfter,
+		JSONAttrTopic: base.JSONAttrTopic, Icon: "mdi:phone-ring", Device: base.Device, Origin: base.Origin,
+	}
+}
+
 // publishDiscovery registers the entity with Home Assistant. It runs on every
 // connection, not just the first, so that a broker which lost its retained
 // messages gets them back.
@@ -135,16 +169,25 @@ func (c *Client) publishDiscovery(ctx context.Context, cm connectionPublisher) e
 		return nil
 	}
 
-	body, err := json.Marshal(BuildDiscovery(c.cfg, c.version))
-	if err != nil {
-		return fmt.Errorf("marshal discovery config: %w", err)
+	var firstErr error
+	for _, entry := range []struct {
+		topic  string
+		config any
+	}{
+		{DiscoveryTopic(c.cfg), BuildDiscovery(c.cfg, c.version)},
+		{StatusDiscoveryTopic(c.cfg), BuildStatusDiscovery(c.cfg, c.version)},
+	} {
+		body, err := json.Marshal(entry.config)
+		if err == nil {
+			err = c.publish(ctx, cm, entry.topic, body, true)
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		c.log.Info("published home assistant discovery", "topic", entry.topic)
 	}
-
-	topic := DiscoveryTopic(c.cfg)
-	if err := c.publish(ctx, cm, topic, body, true); err != nil {
-		return err
-	}
-
-	c.log.Info("published home assistant discovery", "topic", topic)
-	return nil
+	return firstErr
 }

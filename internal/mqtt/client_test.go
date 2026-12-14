@@ -156,8 +156,8 @@ func TestRepublishPublishesDiscoveryStateThenOnline(t *testing.T) {
 	fake := &fakeConnectionPublisher{}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 3 {
-		t.Fatalf("published %d messages, want 3 (discovery, state, online): %+v", len(fake.published), fake.published)
+	if len(fake.published) != 4 {
+		t.Fatalf("published %d messages, want 4 (two discoveries, state, online)", len(fake.published))
 	}
 
 	disc := fake.published[0]
@@ -165,12 +165,15 @@ func TestRepublishPublishesDiscoveryStateThenOnline(t *testing.T) {
 		t.Errorf("discovery publish topic = %q, want %q", disc.Topic, DiscoveryTopic(c.cfg))
 	}
 
-	state := fake.published[1]
+	if fake.published[1].Topic != StatusDiscoveryTopic(c.cfg) || !fake.published[1].Retain {
+		t.Fatal("missing retained status discovery")
+	}
+	state := fake.published[2]
 	if state.Topic != c.cfg.Topics.State {
 		t.Errorf("state publish topic = %q, want %q", state.Topic, c.cfg.Topics.State)
 	}
 
-	avail := fake.published[2]
+	avail := fake.published[3]
 	if avail.Topic != c.cfg.Topics.Availability || string(avail.Payload) != Online || !avail.Retain {
 		t.Errorf("availability publish = %+v, want retained %q on %s, and it must come last", avail, Online, c.cfg.Topics.Availability)
 	}
@@ -202,8 +205,8 @@ func TestRepublishSkipsStateWhenSourceReportsNotOK(t *testing.T) {
 			t.Errorf("state was published even though the state source reported ok=false: %+v", p)
 		}
 	}
-	if len(fake.published) != 2 {
-		t.Errorf("published %d messages, want 2 (discovery, online only): %+v", len(fake.published), fake.published)
+	if len(fake.published) != 3 {
+		t.Errorf("published %d messages, want 3 (two discoveries, online only)", len(fake.published))
 	}
 }
 
@@ -216,8 +219,8 @@ func TestRepublishSkipsStateWhenNoSourceIsWired(t *testing.T) {
 	fake := &fakeConnectionPublisher{}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 2 {
-		t.Errorf("published %d messages, want 2 (discovery, online only, no state source wired): %+v", len(fake.published), fake.published)
+	if len(fake.published) != 3 {
+		t.Errorf("published %d messages, want 3 (two discoveries, online only, no state source wired)", len(fake.published))
 	}
 }
 
@@ -258,8 +261,8 @@ func TestRepublishStillGoesOnlineAfterStateFailure(t *testing.T) {
 	fake := &fakeConnectionPublisher{failTopic: c.cfg.Topics.State}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 2 {
-		t.Fatalf("published %d messages, want 2 (discovery, online; state failed): %+v", len(fake.published), fake.published)
+	if len(fake.published) != 3 {
+		t.Fatalf("published %d messages, want 3 (two discoveries, online; state failed)", len(fake.published))
 	}
 	last := fake.published[len(fake.published)-1]
 	if last.Topic != c.cfg.Topics.Availability || string(last.Payload) != Online {
@@ -283,6 +286,7 @@ func generateSelfSignedCert(t *testing.T) (certPEM, keyPEM []byte) {
 	template := x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "callmqtt-test"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,

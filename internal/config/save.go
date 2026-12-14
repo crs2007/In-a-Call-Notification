@@ -230,7 +230,7 @@ const backupSuffix = ".bak"
 //
 // Before the rename, any existing file at path is kept as path+backupSuffix,
 // so one prior generation always survives a bad write.
-func writeAtomic(path string, body []byte) error {
+func writeAtomic(path string, body []byte, preserveBackup ...bool) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".callmqtt-*.yaml")
 	if err != nil {
@@ -270,7 +270,9 @@ func writeAtomic(path string, body []byte) error {
 	// yet (the very first save), and any other failure to back up must not
 	// block replacing the config either, since the new file is already
 	// durably written and is strictly better than what is there now.
-	_ = os.Rename(path, path+backupSuffix)
+	if len(preserveBackup) == 0 || !preserveBackup[0] {
+		_ = os.Rename(path, path+backupSuffix)
+	}
 
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("replace config %s: %w", path, err)

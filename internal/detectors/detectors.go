@@ -14,6 +14,10 @@ package detectors
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,8 +38,10 @@ const sharedObserverTTL = 500 * time.Millisecond
 // "these windows are visible" without EnumWindows, the registry, or any OS
 // permission.
 type Snapshot struct {
-	VisibleWindows func() []platform.WindowInfo
-	ProcessNames   func() map[uint32]string
+	// Empty disables log detection (including non-Windows/test snapshots).
+	TeamsLogDirectory string
+	VisibleWindows    func() []platform.WindowInfo
+	ProcessNames      func() map[uint32]string
 	// AppsUsingMicrophone and AppsUsingWebcam take the same PID->exe-name map
 	// ProcessNames just returned, so they can cross-check a ConsentStore
 	// entry's owning process is actually still running without taking a
@@ -48,19 +54,28 @@ type Snapshot struct {
 // OSSnapshot returns a Snapshot backed by the real adapter for the OS this
 // binary was built for (see package platform).
 func OSSnapshot() Snapshot {
-	return Snapshot{
+	s := Snapshot{
 		VisibleWindows:      platform.VisibleWindows,
 		ProcessNames:        platform.ProcessNames,
 		AppsUsingMicrophone: platform.AppsUsingMicrophone,
 		AppsUsingWebcam:     platform.AppsUsingWebcam,
 	}
+	if root := os.Getenv("LOCALAPPDATA"); runtime.GOOS == "windows" && root != "" {
+		s.TeamsLogDirectory = filepath.Join(root, "Packages", "MSTeams_8wekyb3d8bbwe", "LocalCache", "Microsoft", "MSTeams", "Logs")
+	}
+	return s
+}
+
+type platformObservation struct {
+	rules.Observation
+	teamsRunning bool
 }
 
 // observe gathers one rules.Observation from the platform, pairing each
 // visible window's PID with its owning process name. A window whose process
 // can't be named still counts as a window with an empty Proc, which simply
 // never matches any rule's ProcessNames.
-func (s Snapshot) observe() rules.Observation {
+func (s Snapshot) observe() platformObservation {
 	names := s.ProcessNames()
 	wins := s.VisibleWindows()
 
@@ -75,7 +90,14 @@ func (s Snapshot) observe() rules.Observation {
 			Title: w.Title,
 		})
 	}
-	return obs
+	running := false
+	for _, name := range names {
+		if strings.EqualFold(name, "ms-teams.exe") {
+			running = true
+			break
+		}
+	}
+	return platformObservation{Observation: obs, teamsRunning: running}
 }
 
 // sharedObserver caches one rules.Observation across every Detector built by
@@ -91,7 +113,7 @@ type sharedObserver struct {
 	ttl time.Duration
 
 	mu       sync.Mutex
-	last     rules.Observation
+	last     platformObservation
 	lastAt   time.Time
 	hasCache bool
 }
@@ -101,7 +123,7 @@ type sharedObserver struct {
 // snapshot is passed in rather than stored so that tests can still swap a
 // single Detector's Snapshot between calls (see detectors_test.go's
 // hysteresis test) without needing a second observer per Detector.
-func (o *sharedObserver) observe(snapshot Snapshot) rules.Observation {
+func (o *sharedObserver) observe(snapshot Snapshot) platformObservation {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
@@ -133,6 +155,7 @@ type Detector struct {
 	// "Teams generic title without mic" flicker) is still reported active
 	// instead of bouncing state every poll.
 	wasActive bool
+	teamsLog  *teamsLog
 }
 
 // App implements model.Detector.
@@ -141,12 +164,16 @@ func (d *Detector) App() string { return d.rule.App }
 // Detect implements model.Detector. It never errors: a platform call that
 // fails contributes no evidence rather than aborting the poll, exactly as
 // the injected Snapshot functions themselves guarantee.
-func (d *Detector) Detect(_ context.Context) model.DetectionResult {
+func (d *Detector) Detect(ctx context.Context) model.DetectionResult {
 	obs := d.shared.observe(d.snapshot)
-	result := d.rule.Evaluate(obs, d.activeThreshold, d.now())
+	now := d.now()
+	result := d.rule.Evaluate(obs.Observation, d.activeThreshold, now)
 
 	if d.wasActive && result.State == model.StateInactive && result.Confidence >= d.inactiveThreshold {
 		result.State = model.StateActive
+	}
+	if d.teamsLog != nil {
+		result = d.teamsLog.poll(ctx, now, obs.teamsRunning, result)
 	}
 	d.wasActive = result.State == model.StateActive
 
@@ -170,14 +197,18 @@ func New(cfg *rules.Config, activeThreshold, inactiveThreshold float64, enabled 
 		if !enabled(r.App) {
 			continue
 		}
-		out = append(out, &Detector{
+		d := &Detector{
 			rule:              r,
 			snapshot:          snapshot,
 			shared:            shared,
 			activeThreshold:   activeThreshold,
 			inactiveThreshold: inactiveThreshold,
 			now:               now,
-		})
+		}
+		if r.App == "teams" && snapshot.TeamsLogDirectory != "" {
+			d.teamsLog = &teamsLog{dir: snapshot.TeamsLogDirectory}
+		}
+		out = append(out, d)
 	}
 	return out
 }

@@ -117,9 +117,12 @@ func run() error {
 
 	// Only a plain launch bootstraps a missing config; the inspection flags
 	// answer questions about what is there and must not create anything.
-	cfg, err := loadConfig(f.configPath, !(f.validateConfig || f.printConfig || f.once))
+	cfg, cancelled, err := loadLaunchConfig(f)
 	if err != nil {
 		return err
+	}
+	if cancelled {
+		return nil
 	}
 	cfg.Logging.File, err = absolutePath(cfg.Logging.File)
 	if err != nil {
