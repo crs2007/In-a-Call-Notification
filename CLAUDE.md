@@ -48,6 +48,11 @@
   or `[skip release]` marker in its subject line; and if the change alters what ships (see the
   checklist below), update README in the same push so the release and its
   docs match.
+- **macOS runner shortages:** a macOS job that GitHub never gives a runner
+  is cancelled after ~15 min with zero steps ("not acquired by Runner").
+  `.github/workflows/retry-unstarted-jobs.yml` re-runs such CI / Release runs
+  automatically (up to 3 times), and never when a job actually ran and
+  failed. If it gives up, `gh run rerun <id> --failed` by hand.
 - **Squash or batch work before pushing** — each push to `main` is one
   release, so ten small pushes are ten tags. Prefer one push per coherent
   change.
