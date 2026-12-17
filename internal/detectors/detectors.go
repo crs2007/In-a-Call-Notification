@@ -179,12 +179,89 @@ func (d *Detector) Detect(ctx context.Context) model.DetectionResult {
 		result.Confidence >= d.inactiveThreshold && result.Signals.DeviceHeld() {
 		result.State = model.StateActive
 	}
+	meetingWindowWithMic := result.Signals.Window && result.Signals.Mic
 	if d.teamsLog != nil {
 		result = d.teamsLog.poll(ctx, now, obs.teamsRunning, result)
+	}
+	if d.rule.App == "teams" && result.State == model.StateActive && meetingWindowWithMic {
+		result.MeetingTitle = teamsMeetingTitle(obs.Windows)
 	}
 	d.wasActive = result.State == model.StateActive
 
 	return result
+}
+
+// teamsSectionLabels are the labels Teams gives its own section and utility
+// windows ("Calendar | Microsoft Teams", the always-open "Meet | Microsoft
+// Teams"). They name a place in Teams, never a call, so they are not titles.
+var teamsSectionLabels = map[string]bool{
+	"activity": true, "apps": true, "approvals": true, "assignments": true,
+	"bookings": true, "calendar": true, "calls": true, "chat": true,
+	"communities": true, "copilot": true, "files": true, "help": true,
+	"lists": true, "loop": true, "meet": true, "microsoft teams": true,
+	"notifications": true, "onedrive": true, "people": true, "planner": true,
+	"search": true, "settings": true, "shifts": true, "teams": true,
+	"updates": true, "viva connections": true, "viva engage": true,
+	"viva insights": true, "viva learning": true, "whiteboard": true,
+}
+
+// titleCandidate keeps one distinct label and remembers whether a second,
+// different one was seen, which makes the title ambiguous.
+type titleCandidate struct {
+	value     string
+	ambiguous bool
+}
+
+func (c *titleCandidate) add(label string) {
+	if c.value == "" {
+		c.value = label
+	} else if c.value != label {
+		c.ambiguous = true
+	}
+}
+
+func (c titleCandidate) title() string {
+	if c.ambiguous {
+		return ""
+	}
+	return c.value
+}
+
+// teamsMeetingTitle recognizes the call window's label in the Windows
+// capture. A "Meeting with <name>" window wins. Otherwise a 1:1 call window
+// (the other party's name) or a scheduled meeting window (its subject),
+// both titled "<label> | Microsoft Teams", is used. The main window adds a
+// section ("Chat | <name> | Microsoft Teams") and section windows name a
+// part of Teams, so neither counts. Two distinct labels of the same kind
+// are ambiguous and yield no title rather than a guess.
+func teamsMeetingTitle(windows []rules.WindowObservation) string {
+	const prefix = "Meeting with "
+	const suffix = " | Microsoft Teams"
+	var meeting, call titleCandidate
+	for _, window := range windows {
+		if !strings.EqualFold(window.Proc, "ms-teams.exe") {
+			continue
+		}
+		candidate, hasSuffix := strings.CutSuffix(window.Title, suffix)
+		if !hasSuffix {
+			continue
+		}
+		if name, hasPrefix := strings.CutPrefix(candidate, prefix); hasPrefix {
+			if strings.TrimSpace(name) != "" {
+				meeting.add(strings.TrimSpace(candidate))
+			}
+			continue
+		}
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || strings.Contains(candidate, " | ") || teamsSectionLabels[strings.ToLower(candidate)] {
+			continue
+		}
+		call.add(candidate)
+	}
+	if meeting.value != "" {
+		return meeting.title()
+	}
+	return call.title()
 }
 
 // New builds one model.Detector per rule in cfg whose app the enabled check

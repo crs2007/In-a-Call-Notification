@@ -161,14 +161,44 @@ func BuildStatusDiscovery(cfg *config.Config, version string) statusDiscoveryCon
 	}
 }
 
+// meetingTitleTemplate reports the opt-in meeting title. Without one the
+// sensor reads `unknown` ("None"), and the slice keeps the state within Home
+// Assistant's 255-character limit.
+const meetingTitleTemplate = "{{ (value_json.meeting_title | default('" + haPayloadNone + "', true))[:255] }}"
+
+// MeetingTitleDiscoveryTopic is the retained topic for the opt-in meeting
+// title sensor.
+func MeetingTitleDiscoveryTopic(cfg *config.Config) string {
+	return fmt.Sprintf("%s/sensor/%s/meeting_title/config", cfg.MQTT.Discovery.Prefix, cfg.App.DeviceID)
+}
+
+// BuildMeetingTitleDiscovery returns the meeting title sensor configuration.
+func BuildMeetingTitleDiscovery(cfg *config.Config, version string) statusDiscoveryConfig {
+	status := BuildStatusDiscovery(cfg, version)
+	status.Name = "Meeting title"
+	status.UniqueID = "callmqtt_" + cfg.App.DeviceID + "_meeting_title"
+	status.ObjectID = status.UniqueID
+	status.ValueTemplate = meetingTitleTemplate
+	status.Icon = "mdi:account-voice"
+	return status
+}
+
 // publishDiscovery registers the entity with Home Assistant. It runs on every
 // connection, not just the first, so that a broker which lost its retained
 // messages gets them back.
+//
+// The meeting title sensor exists only while mqtt.publish_meeting_title is
+// on. Otherwise its topic gets an empty retained config, which removes an
+// entity left over from an earlier opt-in.
 func (c *Client) publishDiscovery(ctx context.Context, cm connectionPublisher) error {
 	if !c.cfg.MQTT.Discovery.Enabled {
 		return nil
 	}
 
+	var meetingTitle any
+	if c.cfg.MQTT.PublishMeetingTitle {
+		meetingTitle = BuildMeetingTitleDiscovery(c.cfg, c.version)
+	}
 	var firstErr error
 	for _, entry := range []struct {
 		topic  string
@@ -176,8 +206,13 @@ func (c *Client) publishDiscovery(ctx context.Context, cm connectionPublisher) e
 	}{
 		{DiscoveryTopic(c.cfg), BuildDiscovery(c.cfg, c.version)},
 		{StatusDiscoveryTopic(c.cfg), BuildStatusDiscovery(c.cfg, c.version)},
+		{MeetingTitleDiscoveryTopic(c.cfg), meetingTitle},
 	} {
-		body, err := json.Marshal(entry.config)
+		var body []byte
+		var err error
+		if entry.config != nil {
+			body, err = json.Marshal(entry.config)
+		}
 		if err == nil {
 			err = c.publish(ctx, cm, entry.topic, body, true)
 		}
@@ -185,6 +220,10 @@ func (c *Client) publishDiscovery(ctx context.Context, cm connectionPublisher) e
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if entry.config == nil {
+			c.log.Debug("cleared home assistant discovery", "topic", entry.topic)
 			continue
 		}
 		c.log.Info("published home assistant discovery", "topic", entry.topic)

@@ -20,6 +20,10 @@ mqtt:
   # variables; use the keychain instead: password: "keychain:callmqtt", then
   # run  security add-generic-password -U -s callmqtt -a <username> -w
   password: ${CALLMQTT_MQTT_PASSWORD}
+  # Share recognized Windows Teams meeting titles (or the other party's name
+  # in a 1:1 call) with Home Assistant as a "Meeting title" sensor.
+  # The broker and Home Assistant may keep these titles.
+  publish_meeting_title: false
   # tls:
   #   enabled: true
   #   # Trust a self-signed or private-CA broker cert without turning off

@@ -31,14 +31,15 @@ type Publisher interface {
 
 // Status is a snapshot for the tray and for `callmqtt diagnose`.
 type Status struct {
-	State       model.CallState
-	Direction   string
-	App         string
-	Apps        []string
-	Confidence  float64
-	Reasons     []string
-	Network     network.Info
-	NetworkRule string
+	State        model.CallState
+	Direction    string
+	meetingTitle string
+	App          string
+	Apps         []string
+	Confidence   float64
+	Reasons      []string
+	Network      network.Info
+	NetworkRule  string
 	// NetworkRuleWide reports that NetworkRule matched only through a very
 	// wide CIDR (see network.Match.Wide).
 	NetworkRuleWide bool
@@ -189,6 +190,9 @@ func payloadFromStatus(deviceID string, s Status) mqtt.Payload {
 		p.Apps = s.Apps
 		p.Direction = s.Direction
 	}
+	if s.State == model.StateActive {
+		p.MeetingTitle = s.meetingTitle
+	}
 	return p
 }
 
@@ -271,7 +275,10 @@ func (e *Engine) evaluate(ctx context.Context, now time.Time) {
 	if state != model.StateActive && state != model.StateRinging {
 		newStatus.App, newStatus.Apps, newStatus.Direction = "", nil, ""
 	}
-	if newStatus.App != e.status.App || newStatus.Direction != e.status.Direction {
+	if e.cfg.MQTT.PublishMeetingTitle && e.netAllowed && state == model.StateActive && resolved.State == model.StateActive {
+		newStatus.meetingTitle = resolved.MeetingTitle
+	}
+	if newStatus.App != e.status.App || newStatus.Direction != e.status.Direction || newStatus.meetingTitle != e.status.meetingTitle {
 		e.pending = true
 	}
 	e.status = copyStatus(newStatus)

@@ -156,8 +156,8 @@ func TestRepublishPublishesDiscoveryStateThenOnline(t *testing.T) {
 	fake := &fakeConnectionPublisher{}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 4 {
-		t.Fatalf("published %d messages, want 4 (two discoveries, state, online)", len(fake.published))
+	if len(fake.published) != 5 {
+		t.Fatalf("published %d messages, want 5 (three discoveries, state, online)", len(fake.published))
 	}
 
 	disc := fake.published[0]
@@ -168,12 +168,12 @@ func TestRepublishPublishesDiscoveryStateThenOnline(t *testing.T) {
 	if fake.published[1].Topic != StatusDiscoveryTopic(c.cfg) || !fake.published[1].Retain {
 		t.Fatal("missing retained status discovery")
 	}
-	state := fake.published[2]
+	state := fake.published[3]
 	if state.Topic != c.cfg.Topics.State {
 		t.Errorf("state publish topic = %q, want %q", state.Topic, c.cfg.Topics.State)
 	}
 
-	avail := fake.published[3]
+	avail := fake.published[4]
 	if avail.Topic != c.cfg.Topics.Availability || string(avail.Payload) != Online || !avail.Retain {
 		t.Errorf("availability publish = %+v, want retained %q on %s, and it must come last", avail, Online, c.cfg.Topics.Availability)
 	}
@@ -205,8 +205,8 @@ func TestRepublishSkipsStateWhenSourceReportsNotOK(t *testing.T) {
 			t.Errorf("state was published even though the state source reported ok=false: %+v", p)
 		}
 	}
-	if len(fake.published) != 3 {
-		t.Errorf("published %d messages, want 3 (two discoveries, online only)", len(fake.published))
+	if len(fake.published) != 4 {
+		t.Errorf("published %d messages, want 4 (three discoveries, online only)", len(fake.published))
 	}
 }
 
@@ -219,8 +219,8 @@ func TestRepublishSkipsStateWhenNoSourceIsWired(t *testing.T) {
 	fake := &fakeConnectionPublisher{}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 3 {
-		t.Errorf("published %d messages, want 3 (two discoveries, online only, no state source wired)", len(fake.published))
+	if len(fake.published) != 4 {
+		t.Errorf("published %d messages, want 4 (three discoveries, online only, no state source wired)", len(fake.published))
 	}
 }
 
@@ -261,8 +261,8 @@ func TestRepublishStillGoesOnlineAfterStateFailure(t *testing.T) {
 	fake := &fakeConnectionPublisher{failTopic: c.cfg.Topics.State}
 	c.republish(context.Background(), fake)
 
-	if len(fake.published) != 3 {
-		t.Fatalf("published %d messages, want 3 (two discoveries, online; state failed)", len(fake.published))
+	if len(fake.published) != 4 {
+		t.Fatalf("published %d messages, want 4 (three discoveries, online; state failed)", len(fake.published))
 	}
 	last := fake.published[len(fake.published)-1]
 	if last.Topic != c.cfg.Topics.Availability || string(last.Payload) != Online {

@@ -158,6 +158,8 @@ type MQTT struct {
 	Retain    bool      `yaml:"retain"`
 	TLS       TLS       `yaml:"tls"`
 	Discovery Discovery `yaml:"discovery"`
+	// PublishMeetingTitle includes a recognized Teams meeting title in MQTT state.
+	PublishMeetingTitle bool `yaml:"publish_meeting_title,omitempty"`
 }
 
 // TLS controls transport security to the broker.

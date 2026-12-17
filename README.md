@@ -65,10 +65,12 @@ than over-trigger.
 ## Privacy
 
 Everything runs locally. The agent publishes call state, app, confidence,
-call direction when known, and device/network metadata. Teams call IDs are used
-only to track local events; raw log lines, call IDs, meeting titles, participant
-names and conversation content are never published. It publishes nothing at all
-while off an allowed network.
+call direction when known, and device/network metadata. To share recognized
+Windows Teams meeting titles, set `publish_meeting_title: true` under `mqtt`
+in `config.yaml`. These titles can contain names and may be retained by the
+broker or recorded in Home Assistant history. Teams call IDs are used only to
+track local events. Raw log lines, call IDs and conversation content stay on
+the machine. It publishes nothing at all while off an allowed network.
 
 **Network matching today is by local subnet (CIDR) only.** The config schema
 also accepts `ssids`, `bssids` and `gateways` in `allowed_networks`, but no
@@ -133,7 +135,9 @@ instead of lying if the machine dies mid-call. A second entity,
 `sensor.callmqtt_<device_id>_call_status`, exposes `unknown`, `inactive`,
 `ringing` or `active`, with `direction: incoming` or `direction: outgoing` when
 known. The existing binary sensor stays `off` during ringing, so existing busy
-light automations continue to follow answered calls. What to set up on the Home
+light automations continue to follow answered calls. An opt-in third entity,
+`sensor.callmqtt_<device_id>_meeting_title`, shows the Teams meeting title
+or the other party's name; see [Meeting titles](#meeting-titles). What to set up on the Home
 Assistant side, and an automation to drive a light from it, are in
 [Home Assistant Integration](#home-assistant-integration).
 
@@ -183,7 +187,8 @@ is: a broker, the MQTT integration, and one automation.
 Once the agent connects it publishes retained discovery messages to
 `homeassistant/binary_sensor/<device_id>/call/config` and
 `homeassistant/sensor/<device_id>/call_status/config`, and Home Assistant
-creates two entities on the same device:
+creates two entities on the same device (three with
+`mqtt.publish_meeting_title: true`):
 
 | | |
 | --- | --- |
@@ -191,7 +196,8 @@ creates two entities on the same device:
 | Binary sensor | `binary_sensor.callmqtt_<device_id>_call`, device class `sound` — shown as **Detected** / **Clear** |
 | Binary state | `on` while the payload's `state` is `active`, `off` while `inactive` or `ringing`, `unknown` while it is `unknown` (the agent has just started and not decided yet — at most one exit debounce, about 8 s) |
 | Status sensor | `sensor.callmqtt_<device_id>_call_status` — `unknown`, `inactive`, `ringing` or `active` |
-| Attributes | `app`, `confidence`, `network`, `device`, `timestamp`, plus `direction` when known (from the same JSON payload) |
+| Meeting title sensor | Only with `mqtt.publish_meeting_title: true` (discovery topic `homeassistant/sensor/<device_id>/meeting_title/config`): `sensor.callmqtt_<device_id>_meeting_title` — the recognized title during an active call, `unknown` otherwise. Turning the option off removes the entity on the next connect. See [Meeting titles](#meeting-titles). |
+| Attributes | `app`, `confidence`, `network`, `device`, `timestamp`, `direction` when known, and `meeting_title` for supported calls when enabled |
 | Availability | `online` / `offline` on the availability topic, with an MQTT last-will; the entity also expires to `unavailable` if no state arrives for 1.5 × `poll.heartbeat_seconds` (90 s by default) |
 
 The discovery messages are re-sent on every reconnect, so if you delete either
@@ -331,6 +337,26 @@ format, and buffering can delay events. Incoming, outgoing, active and ended
 markers have been observed locally, but live ringing latency and all answer,
 decline and cancellation paths still need validation. Ringing support currently
 applies to Teams; Zoom and Slack continue to report active/inactive.
+
+### Meeting titles
+
+With `mqtt.publish_meeting_title: true`, active Windows Teams calls also
+publish a `meeting_title`, shown in Home Assistant as the **Meeting title**
+sensor and as an attribute on the call entities. CallMQTT reads the Teams
+call window, needs Teams to hold the microphone, and drops the
+`| Microsoft Teams` suffix:
+
+| Teams call window | `meeting_title` |
+| --- | --- |
+| `Meeting with Dana Example \| Microsoft Teams` | `Meeting with Dana Example` |
+| `Dana Example \| Microsoft Teams` (1:1 call) | `Dana Example` |
+| `Weekly planning \| Microsoft Teams` (scheduled meeting) | `Weekly planning` |
+
+A `Meeting with …` window wins over other labels. Teams' main window
+(`Chat | … | Microsoft Teams`) and its section windows (`Calendar`, `Meet`
+and the like) are never used. If two different labels compete, the title
+clears instead of guessing. It also clears when the call ends. Caller names
+are not available while a call is still ringing.
 
 ## Installation
 
@@ -570,6 +596,7 @@ important ones and their defaults:
 | `mqtt.username` / `mqtt.password` | — | Broker credentials. `password` may be `${ENV_VAR}`, or on macOS only `keychain:callmqtt` (the Keychain item with service `callmqtt` and account = `mqtt.username`; see [macOS and manual setup](#macos-and-manual-setup)). |
 | `mqtt.client_id` | `callmqtt-<device_id>-<6 hex>` | MQTT client id. The 6-hex suffix is a random per-install id stored in `install_id` next to the config (`%APPDATA%\callmqtt\install_id` on Windows, `~/Library/Application Support/callmqtt/install_id` on macOS), so machines with duplicate hostnames, or two sessions, don't take over each other's broker session. Topics and the Home Assistant entity use the plain `device_id`, without the suffix. The client id changes once when you upgrade; the old persistent session is left orphaned on the broker, which is harmless. |
 | `mqtt.qos` / `mqtt.retain` | `1` / `true` | Publish options for state messages. |
+| `mqtt.publish_meeting_title` | `false` | Share recognized Windows Teams meeting titles (or the other party's name in a 1:1 call) as a **Meeting title** sensor and a `meeting_title` attribute during active calls. See [Meeting titles](#meeting-titles) and [Privacy](#privacy). |
 | `mqtt.tls.enabled` | `false` | Enable TLS to the broker (`insecure_skip_verify` also available). |
 | `mqtt.discovery.enabled` / `.prefix` | `true` / `homeassistant` | Auto-create the Home Assistant `binary_sensor`; the prefix must match the MQTT integration's discovery prefix. See [Home Assistant Integration](#home-assistant-integration). |
 | `topics.state` | `desktop-presence/{device_id}/call` | Where the JSON state payload is published. Must be a plain topic name: no `+` or `#` wildcards, no leading `$`. |

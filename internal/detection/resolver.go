@@ -11,12 +11,13 @@ import (
 
 // Resolved is the whole machine's opinion at one instant, before debouncing.
 type Resolved struct {
-	State      model.CallState
-	Direction  string
-	App        string   // the most confident app in the resolved active/ringing state
-	Apps       []string // all apps in that state; answered calls take precedence
-	Confidence float64
-	Reasons    []string
+	State        model.CallState
+	Direction    string
+	MeetingTitle string
+	App          string   // the most confident app in the resolved active/ringing state
+	Apps         []string // all apps in that state; answered calls take precedence
+	Confidence   float64
+	Reasons      []string
 }
 
 // Resolve combines per-application results into one state.
@@ -67,6 +68,7 @@ func Resolve(results []model.DetectionResult) Resolved {
 		if resolved.State == model.StateUnknown {
 			resolved.State = r.State
 			resolved.Direction = r.Direction
+			resolved.MeetingTitle = r.MeetingTitle
 			resolved.App = r.App
 			resolved.Confidence = r.Confidence
 			resolved.Reasons = r.Reasons

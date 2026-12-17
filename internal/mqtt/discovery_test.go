@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -156,8 +157,45 @@ func TestStatusDiscoverySharesAvailabilityAndDevice(t *testing.T) {
 	}
 }
 
-// The payload is the only thing that leaves the machine. Nothing resembling a
-// meeting name may appear in it.
+// The meeting title entity follows the opt-in: an opted-out install clears
+// the retained config so Home Assistant drops an entity left from before.
+func TestMeetingTitleDiscoveryFollowsOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		c := newTestClient(t)
+		c.cfg.MQTT.PublishMeetingTitle = enabled
+		fake := &fakeConnectionPublisher{}
+		if err := c.publishDiscovery(context.Background(), fake); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.published) != 3 {
+			t.Fatalf("enabled=%v: published %d discoveries, want 3", enabled, len(fake.published))
+		}
+		msg := fake.published[2]
+		if msg.Topic != "homeassistant/sensor/sharon-pc/meeting_title/config" || !msg.Retain {
+			t.Fatalf("enabled=%v: meeting title discovery = %+v", enabled, msg)
+		}
+		if !enabled {
+			if len(msg.Payload) != 0 {
+				t.Fatalf("opted out, want an empty retained config, got %s", msg.Payload)
+			}
+			continue
+		}
+		var got statusDiscoveryConfig
+		if err := json.Unmarshal(msg.Payload, &got); err != nil {
+			t.Fatal(err)
+		}
+		status := BuildStatusDiscovery(c.cfg, "")
+		if got.Name != "Meeting title" || got.UniqueID != "callmqtt_sharon-pc_meeting_title" ||
+			got.ObjectID != got.UniqueID || got.ValueTemplate != meetingTitleTemplate ||
+			got.StateTopic != status.StateTopic || got.AvailabilityTopic != status.AvailabilityTopic ||
+			got.Device.Identifiers[0] != status.Device.Identifiers[0] {
+			t.Fatalf("meeting title discovery contract: %+v", got)
+		}
+	}
+}
+
+// Without the opt-in the payload is the only thing that leaves the machine,
+// and nothing resembling a meeting name may appear in it.
 func TestStatePayloadCarriesNoMeetingDetail(t *testing.T) {
 	body, err := json.Marshal(Payload{
 		Device:     "sharon-pc",
@@ -177,8 +215,8 @@ func TestStatePayloadCarriesNoMeetingDetail(t *testing.T) {
 		t.Errorf("state payload changed.\n got: %s\nwant: %s", body, want)
 	}
 
-	// The struct has no field that could carry one, and this test fails loudly
-	// if someone adds one.
+	// An empty MeetingTitle stays off the wire, and this test fails loudly if
+	// someone adds another field.
 	var fields map[string]any
 	if err := json.Unmarshal(body, &fields); err != nil {
 		t.Fatalf("unmarshal: %v", err)

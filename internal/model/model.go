@@ -59,16 +59,17 @@ func (m MatchedSignals) DeviceHeld() bool { return m.Mic || m.Cam }
 //
 // Reasons carries the human-readable signal names that produced Confidence,
 // so `callmqtt diagnose` can explain a verdict without re-running detection.
-// It must never contain a window title: titles carry meeting names, and this
-// struct is one step away from being serialised.
+// Reasons contains only signal names. A recognized meeting title travels
+// separately so it can be included in MQTT only when enabled.
 type DetectionResult struct {
-	App        string
-	State      CallState
-	Direction  string // incoming/outgoing when known; never a caller identity
-	Confidence float64
-	Reasons    []string
-	Signals    MatchedSignals
-	Timestamp  time.Time
+	App          string
+	State        CallState
+	Direction    string // incoming/outgoing when known; never a caller identity
+	MeetingTitle string
+	Confidence   float64
+	Reasons      []string
+	Signals      MatchedSignals
+	Timestamp    time.Time
 }
 
 // Detector reports whether one application is currently in a call.

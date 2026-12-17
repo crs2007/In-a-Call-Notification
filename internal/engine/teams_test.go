@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,97 @@ import (
 	"github.com/crs2007/callmqtt/internal/rules"
 	"github.com/crs2007/callmqtt/platform"
 )
+
+func TestTeamsMeetingTitlePublication(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setting string
+		shared  string
+	}{
+		{name: "private by default"},
+		{name: "opt in", setting: "  publish_meeting_title: true\n", shared: "Meeting with Example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWithConfig(t, `
+allowed_networks:
+  - name: Home
+    cidrs: ["192.168.1.0/24"]
+mqtt:
+  host: 192.168.1.10
+`+tc.setting)
+			cfg, err := rules.DefaultFor("windows")
+			if err != nil {
+				t.Fatal(err)
+			}
+			section := platform.WindowInfo{PID: 1, Title: "Calendar | Microsoft Teams"}
+			meeting := platform.WindowInfo{PID: 1, Title: "Meeting with Example | Microsoft Teams"}
+			chat := platform.WindowInfo{PID: 1, Title: "Chat | Example | Microsoft Teams"}
+			windows := []platform.WindowInfo{section, chat}
+			var now time.Time
+			snapshot := detectors.Snapshot{
+				VisibleWindows:      func() []platform.WindowInfo { return windows },
+				ProcessNames:        func() map[uint32]string { return map[uint32]string{1: "ms-teams.exe"} },
+				AppsUsingMicrophone: func(map[uint32]string) []string { return []string{"MSTeams_8wekyb3d8bbwe"} },
+				AppsUsingWebcam:     func(map[uint32]string) []string { return nil },
+			}
+			h.engine.detectors = detectors.New(cfg, 0.7, 0.3, func(app string) bool { return app == "teams" }, snapshot, func() time.Time { return now })
+			tick := func(seconds int) {
+				offset := time.Duration(seconds) * time.Second
+				now = h.start.Add(offset)
+				h.tick(offset)
+			}
+			assertPayload := func(wantState, wantTitle string) {
+				t.Helper()
+				current, ok := h.engine.CurrentPayload()
+				if !ok || current.State != wantState || current.MeetingTitle != wantTitle {
+					t.Fatalf("reconnect payload = %+v, want state %q and title %q", current, wantState, wantTitle)
+				}
+				last := h.publisher.sent[len(h.publisher.sent)-1]
+				if last.State != wantState || last.MeetingTitle != wantTitle {
+					t.Fatalf("published payload = %+v, want state %q and title %q", last, wantState, wantTitle)
+				}
+				body, err := json.Marshal(last)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]any
+				if err := json.Unmarshal(body, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if title, present := fields["meeting_title"]; present != (wantTitle != "") || present && title != wantTitle {
+					t.Fatalf("published JSON = %s, want meeting title %q", body, wantTitle)
+				}
+			}
+
+			tick(0)
+			tick(2)
+			assertPayload("active", "")
+			windows = []platform.WindowInfo{meeting, chat}
+			tick(4)
+			assertPayload("active", tc.shared)
+			windows = append(windows, platform.WindowInfo{PID: 1, Title: "Meeting with Someone Else | Microsoft Teams"})
+			tick(6)
+			assertPayload("active", "")
+			windows = []platform.WindowInfo{meeting}
+			tick(8)
+			assertPayload("active", tc.shared)
+			h.checker.infos = []network.Info{hotspot()}
+			before := len(h.publisher.sent)
+			tick(10)
+			if current, _ := h.engine.CurrentPayload(); current.MeetingTitle != "" || len(h.publisher.sent) != before {
+				t.Fatal("meeting title reached a publish path off the allowed network")
+			}
+			h.checker.infos = []network.Info{homeNetwork()}
+			tick(20)
+			assertPayload("active", tc.shared)
+			h.engine.SetPaused(true)
+			tick(22)
+			assertPayload("active", "") // Clear the title during the exit debounce.
+			tick(30)
+			assertPayload("inactive", "")
+		})
+	}
+}
 
 // Exercise the real tailer, detector, resolver, debounce, network gate and
 // wire payload together, without requiring a live call or MQTT broker.

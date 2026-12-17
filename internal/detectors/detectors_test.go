@@ -11,6 +11,41 @@ import (
 	"github.com/crs2007/callmqtt/platform"
 )
 
+// Window sets mirror live captures: testdata/probe/teams-in-call.txt and
+// teams-in-call-generic-title.txt, plus a 1:1 call whose window carries the
+// other party's name next to the main "Chat | ..." window.
+func TestTeamsMeetingTitle(t *testing.T) {
+	teams := func(titles ...string) []rules.WindowObservation {
+		windows := make([]rules.WindowObservation, len(titles))
+		for i, title := range titles {
+			windows[i] = rules.WindowObservation{Proc: "ms-teams.exe", Title: title}
+		}
+		return windows
+	}
+	for _, tc := range []struct {
+		name    string
+		windows []rules.WindowObservation
+		want    string
+	}{
+		{"one-to-one call", teams("Alex Example | Microsoft Teams", "Chat | Sam Example | Microsoft Teams"), "Alex Example"},
+		{"meeting with", teams("Meet | Microsoft Teams", "Meeting with Sam Example | Microsoft Teams"), "Meeting with Sam Example"},
+		{"scheduled meeting", teams("Chat | Sam Example | Microsoft Teams", "Weekly planning | Microsoft Teams"), "Weekly planning"},
+		{"meeting with beats a call label", teams("Weekly planning | Microsoft Teams", "Meeting with Sam Example | Microsoft Teams"), "Meeting with Sam Example"},
+		{"section windows are not titles", teams("Calendar | Microsoft Teams", "meet | Microsoft Teams", "Chat | Sam Example | Microsoft Teams"), ""},
+		{"two call labels are ambiguous", teams("Alex Example | Microsoft Teams", "Weekly planning | Microsoft Teams"), ""},
+		{"two meeting labels are ambiguous", teams("Meeting with A | Microsoft Teams", "Meeting with B | Microsoft Teams", "Alex Example | Microsoft Teams"), ""},
+		{"repeated label is not ambiguous", teams("Alex Example | Microsoft Teams", "Alex Example | Microsoft Teams"), "Alex Example"},
+		{"blank meeting label", teams("Meeting with  | Microsoft Teams"), ""},
+		{"other processes are ignored", []rules.WindowObservation{{Proc: "chrome.exe", Title: "Alex Example | Microsoft Teams"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := teamsMeetingTitle(tc.windows); got != tc.want {
+				t.Fatalf("teamsMeetingTitle() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 const testRulesYAML = `
 rules:
   - app: teams

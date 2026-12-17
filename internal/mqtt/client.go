@@ -53,22 +53,22 @@ const publishTimeout = 5 * time.Second
 
 // Payload is the body of a state message.
 //
-// It carries the call state and nothing that could identify a meeting. No
-// window title, no meeting name, no participant ever belongs in this struct:
-// it is the one thing in the project that leaves the machine.
+// This is the call state sent to the broker. A recognized meeting title is
+// optional and requires the user's opt-in.
 type Payload struct {
 	// Device names the machine this came from. Home Assistant already knows
 	// it from the topic, but including it makes a wildcard subscription
 	// self-describing, which matters as soon as there is more than one
 	// machine in a room.
-	Device     string    `json:"device"`
-	State      string    `json:"state"`
-	Direction  string    `json:"direction,omitempty"`
-	App        string    `json:"app,omitempty"`
-	Apps       []string  `json:"apps,omitempty"`
-	Confidence float64   `json:"confidence"`
-	Network    string    `json:"network,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
+	Device       string    `json:"device"`
+	State        string    `json:"state"`
+	Direction    string    `json:"direction,omitempty"`
+	MeetingTitle string    `json:"meeting_title,omitempty"`
+	App          string    `json:"app,omitempty"`
+	Apps         []string  `json:"apps,omitempty"`
+	Confidence   float64   `json:"confidence"`
+	Network      string    `json:"network,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
 }
 
 // Options configures a Client.
