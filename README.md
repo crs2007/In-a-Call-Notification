@@ -690,10 +690,13 @@ go test -race ./...
 ```
 
 Every push to `main` is a release: the Release workflow computes the next
-semver tag (patch bump by default; `[minor]` / `[major]` in the commit subject
-for a larger bump, `[skip release]` to publish nothing), pushes the tag, builds
+date-based tag, `vYYYY.MM.DD.N` (the date in Israel plus a counter of that
+day's releases from 0, e.g. `v2026.12.17.0`; the first one follows `v0.3.1`;
+`[skip release]` in the commit subject publishes nothing), pushes the tag, builds
 the macOS app on a macOS runner, and GoReleaser publishes the Windows archives
-and the macOS archive together with one `checksums.txt`. Open an issue first for anything beyond a rule tweak so the approach
+and the macOS archive together with one `checksums.txt`. The app reports the
+version without the `v` (`2026.12.17.0`), and that is the version in the
+archive names. Open an issue first for anything beyond a rule tweak so the approach
 can be agreed before you write code.
 
 ## FAQ / Troubleshooting

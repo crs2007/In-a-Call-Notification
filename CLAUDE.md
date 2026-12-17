@@ -9,9 +9,10 @@
   hand — the version comes from the git tag the workflow creates.
 - **How a release is cut — every push to `main` is a release:**
   `.github/workflows/release.yml` runs on `push` to `main`. Its `version` job
-  computes the next tag from the latest existing `v*` tag, pushes it, and the
+  computes the next CalVer tag (see *Version scheme* below), pushes it, and the
   `goreleaser` job (`windows-latest`, gated by `go vet` + `go test -race`,
-  and by the macOS `verify-macos` job) runs `goreleaser release --clean` for
+  and by the macOS `verify-macos` job) runs
+  `goreleaser release --clean --skip=validate` for
   that tag. In between, the `package-macos` job (`macos-latest`) runs
   `scripts/package-macos.sh` to build the universal `.app` zip and hands it to
   goreleaser as an artifact (`macos-assets/`); goreleaser lists it in
@@ -26,19 +27,38 @@
   Developer-ID signed and notarized instead (off otherwise). There is no
   manual version bump step and no version file to edit — the tag *is* the
   version.
-- **Controlling the bump from the commit subject line** (first line of the
-  head commit of the push — the body is ignored, so it can mention the
+- **Version scheme — date-based CalVer `YYYY.MM.DD.N`:** the git tag is `v` +
+  version (`v2026.12.17.0`); everywhere else — what `-version` prints, Home
+  Assistant's "Firmware" (`sw_version`), the zip names — the version has no
+  `v` (`2026.12.17.0`). The date is the Israel local date
+  (`TZ=Asia/Jerusalem`; the runner clock is UTC), month and day zero-padded.
+  `N` counts that day's stable releases from 0 (`v2026.12.17.0`,
+  `v2026.12.17.1`, …), compared as numbers, so `.10` follows `.9`. The
+  first CalVer release follows `v0.3.1` and sorts after it (version sort
+  compares `2026` > `0`).
+  - GoReleaser can't parse a 4-part tag as semver, so `release.yml` runs it
+    with `--skip=validate` and re-does the checks that skips itself (tag
+    format, clean tree, tag at HEAD). For the same reason
+    `prerelease: auto` never fires: for a tag with a `-suffix` the workflow
+    hands GoReleaser a temp copy of `.goreleaser.yaml` with
+    `prerelease: true`.
+- **Controlling the release from the commit subject line** (first line of
+  the head commit of the push — the body is ignored, so it can mention the
   markers freely):
-  - default → patch bump (`v0.1.3` → `v0.1.4`); a pre-release is promoted to
-    its base version (`v0.1.0-alpha.1` → `v0.1.0`).
-  - `[minor]` → `v0.1.3` → `v0.2.0`; `[major]` → `v0.1.3` → `v1.0.0`.
+  - default → release with the next tag (`v2026.12.17.0` → `v2026.12.17.1`
+    the same day, `v2026.12.18.0` the next). Only stable tags are counted,
+    so a pre-release is promoted to its base version
+    (`v2026.12.17.0-rc.1` → `v2026.12.17.0`).
   - `[skip release]` / `[no release]` → push nothing (docs-only or WIP
     commits). Use this deliberately; the default is to ship.
   - Pushing a `v*` tag by hand still releases that exact tag — that is how a
-    `-alpha.N` / `-rc.N` pre-release is cut. A branch push whose HEAD is
-    already tagged skips its own release so the two runs don't collide.
-  - `workflow_dispatch` on the Release workflow offers a `bump` input
-    (patch/minor/major) for an on-demand release without a new commit.
+    pre-release is cut (`v2026.12.17.0-rc.1`; any `-suffix` is published as
+    a GitHub pre-release). It must match `vYYYY.MM.DD.N[-suffix]` or the
+    workflow fails. A branch push whose HEAD is already tagged skips its own
+    release so the two runs don't collide.
+  - `workflow_dispatch` on the Release workflow (no inputs) cuts a release
+    of `main`'s HEAD on demand, without a new commit; it ignores a
+    `[skip release]` marker, since the dispatch is itself the request.
 - **Before pushing to `main`, always:** run `go vet ./...` and
   `go test -race ./...` locally — and, if the change touches
   `third_party/systray` (the patched tray library, a separate module that
@@ -46,8 +66,8 @@
   check and tray builds, and `verify-macos` re-runs them on macOS plus a
   packaging dry run of the `.app`, *before* the tag is pushed, so a red build consumes no
   version; if publishing itself fails after tagging, re-run the workflow — a
-  tagged HEAD with no GitHub release is published automatically); decide whether the commit message needs a `[minor]`, `[major]`
-  or `[skip release]` marker in its subject line; and if the change alters what ships (see the
+  tagged HEAD with no GitHub release is published automatically); decide whether the commit message needs a `[skip release]`
+  marker in its subject line; and if the change alters what ships (see the
   checklist below), update README in the same push so the release and its
   docs match.
 - **macOS runner shortages:** a macOS job that GitHub never gives a runner
@@ -74,7 +94,7 @@
     change to the shape of the release: update README's Installation section
     (the macOS steps and the archive table) in the same change. Check that
     the published `checksums.txt` lists all three zips.
-  - README links to `/releases/latest`, so a plain version bump needs no
+  - README links to `/releases/latest`, so a plain new version needs no
     README edit — only a change in the *shape* of the release (new platform,
     renamed binary, different archive format, etc.) requires touching README.
   - Use the `release-ci` subagent for this documentation work — it owns

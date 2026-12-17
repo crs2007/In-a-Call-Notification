@@ -1,11 +1,23 @@
 name: Release
 
 # Every push to main cuts a release: the `version` job computes the next
-# semver tag from the latest existing v* tag (patch bump by default, `[minor]`
-# or `[major]` in the head commit subject for a bigger jump, `[skip release]`
-# to publish nothing), pushes that tag, and the `goreleaser` job builds and
-# publishes the assets for it. Pushing a v* tag by hand still works and takes
-# the tag as-is (that is how a -alpha.N / -rc.N pre-release is cut).
+# CalVer tag, vYYYY.MM.DD.N - today's date in Israel (the runner clock is
+# UTC) plus N, a counter of that day's stable releases starting at 0
+# (v2026.12.17.0, v2026.12.17.1, ...) - pushes that tag, and the
+# `goreleaser` job builds and publishes the assets for it. `[skip release]`
+# (or `[no release]`) in the head commit subject publishes nothing. The
+# version the binary reports (-version, Home Assistant's sw_version, the zip
+# names) is the tag without its "v". The first CalVer tag follows v0.3.1 and
+# sorts after it (version sort compares 2026 > 0).
+#
+# Pushing a v* tag by hand still works and takes the tag as-is, provided it
+# has the CalVer shape (that is how a pre-release is cut:
+# v2026.12.17.0-rc.1; any -suffix is published as a GitHub pre-release).
+# workflow_dispatch cuts a release of main's HEAD on demand, even when its
+# subject carries [skip release].
+#
+# GoReleaser cannot parse a 4-part tag as semver, so it runs with
+# --skip=validate, and the goreleaser job re-does the checks that skips.
 #
 # The tag is pushed with GITHUB_TOKEN, which deliberately does not fire a
 # second run of this workflow — the same run carries on to publish.
@@ -19,15 +31,14 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      bump:
-        description: Which part of the version to bump
-        type: choice
-        default: patch
-        options: [patch, minor, major]
 
 permissions:
   contents: write
+
+# The one definition of a release tag, used by the `version` and
+# `goreleaser` jobs: v + YYYY.MM.DD.N, optionally with a pre-release suffix.
+env:
+  CALVER_TAG_RE: '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
 # Releases must be serialised: two quick pushes to main would otherwise race
 # to compute the same "next" tag.
@@ -115,15 +126,15 @@ jobs:
       - name: Determine and push the release tag
         id: next
         env:
-          BUMP_INPUT: ${{ inputs.bump }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # versionsort.suffix=- makes v0.1.0-alpha.1 sort *before* v0.1.0,
-          # as semver requires; git's default puts suffixed tags after.
-          git config versionsort.suffix -
 
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [[ ! $GITHUB_REF_NAME =~ $CALVER_TAG_RE ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME is not a release tag. Release tags are vYYYY.MM.DD.N (v2026.12.17.0), optionally with a pre-release suffix (v2026.12.17.0-rc.1). Delete it and push a correctly named one."
+              exit 1
+            fi
             echo "Tag push: releasing $GITHUB_REF_NAME as-is"
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             exit 0
@@ -132,10 +143,14 @@ jobs:
           existing=$(git tag --points-at HEAD --list 'v*' | head -n1)
           if [ -n "$existing" ]; then
             # A tag with no release behind it is a previous run that failed
-            # after tagging: publish it now instead of skipping.
+            # after tagging: publish it now instead of skipping. This also
+            # keeps a re-run on a later date from tagging HEAD a second time.
             if gh release view "$existing" >/dev/null 2>&1; then
               echo "HEAD is already tagged $existing and released"
               echo "tag=" >> "$GITHUB_OUTPUT"
+            elif [[ ! $existing =~ $CALVER_TAG_RE ]]; then
+              echo "::error::HEAD is tagged $existing, which has no release and is not a CalVer tag (vYYYY.MM.DD.N). Delete the tag, then re-run."
+              exit 1
             else
               echo "HEAD is tagged $existing but has no release; publishing it"
               echo "tag=$existing" >> "$GITHUB_OUTPUT"
@@ -144,51 +159,42 @@ jobs:
           fi
 
           # Markers are read from the subject line only, so a body that
-          # merely *mentions* "[skip release]" does not trigger it.
+          # merely *mentions* "[skip release]" does not trigger it. A manual
+          # workflow_dispatch is itself the request to release, so it
+          # ignores the marker.
           message=$(git log -1 --pretty=%s)
-          if grep -qiE '\[(skip|no) release\]' <<<"$message"; then
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] &&
+            grep -qiE '\[(skip|no) release\]' <<<"$message"; then
             echo "Commit message asks to skip the release"
             echo "tag=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          bump=${BUMP_INPUT:-}
-          if [ -z "$bump" ]; then
-            bump=patch
-            grep -qiE '\[minor\]' <<<"$message" && bump=minor
-            grep -qiE '\[major\]' <<<"$message" && bump=major
-          fi
-
-          latest=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)
-          latest=${latest:-v0.0.0}
-          core=${latest#v}
-          prerelease=""
-          if [[ "$core" == *-* ]]; then
-            prerelease=${core#*-}
-            core=${core%%-*}
-          fi
-          IFS=. read -r major minor patch <<<"$core"
-
-          case "$bump" in
-            major) major=$((major + 1)); minor=0; patch=0 ;;
-            minor) minor=$((minor + 1)); patch=0 ;;
-            patch)
-              # A pre-release (v0.1.0-alpha.1) is promoted to its base
-              # version (v0.1.0) rather than skipping past it.
-              if [ -z "$prerelease" ]; then
-                patch=$((patch + 1))
-              fi
-              ;;
-            *) echo "unknown bump '$bump'" >&2; exit 1 ;;
-          esac
-          next="v$major.$minor.$patch"
+          # CalVer: v + the date in Israel (the runner clock is UTC) + N,
+          # counting that day's releases from 0. Only stable tags of today
+          # count, compared as numbers (.10 follows .9). A pre-release
+          # (v2026.12.17.0-rc.1) is ignored, so it is promoted to its base
+          # version (v2026.12.17.0) rather than skipped past.
+          today=$(TZ=Asia/Jerusalem date +%Y.%m.%d)
+          prefix="v$today."
+          todays_tags=$(git tag --list "$prefix*")
+          last=-1
+          while IFS= read -r t; do
+            n=${t#"$prefix"}
+            [[ $n =~ ^[0-9]+$ ]] || continue
+            n=$((10#$n))
+            if [ "$n" -gt "$last" ]; then
+              last=$n
+            fi
+          done <<<"$todays_tags"
+          next="$prefix$((last + 1))"
 
           if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
             echo "computed tag $next already exists" >&2
             exit 1
           fi
 
-          echo "latest=$latest bump=$bump next=$next"
+          echo "today=$today last=$last next=$next"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$next" -m "Release $next"
@@ -265,25 +271,76 @@ jobs:
 
       # The macOS zip from package-macos. goreleaser lists it in checksums.txt
       # and uploads it with the Windows zips (see .goreleaser.yaml). It is
-      # untracked, and goreleaser refuses a dirty tree, so exclude it locally.
+      # untracked, and the release refuses a dirty tree (see the check
+      # below), so exclude it locally.
       - uses: actions/download-artifact@v4
         with:
           name: macos-assets
           path: macos-assets
 
-      - name: Keep the macOS asset out of goreleaser's dirty-tree check
+      - name: Keep the macOS asset out of the dirty-tree check
         shell: bash
         run: |
           set -euo pipefail
           echo "/macos-assets/" >> .git/info/exclude
           ls -l macos-assets
 
+      # GoReleaser parses the tag as semver and rejects a 4-part CalVer tag,
+      # so both goreleaser runs below pass --skip=validate: it then only
+      # warns, and still sets .Version to the tag without its "v". That flag
+      # also skips GoReleaser's own dirty-tree and tag-at-HEAD checks, so
+      # they are re-done here, with the CalVer format check, before anything
+      # is built.
+      - name: Validate the release tag and the working tree
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! $RELEASE_TAG =~ $CALVER_TAG_RE ]]; then
+            echo "::error::Release tag $RELEASE_TAG is not CalVer: expected vYYYY.MM.DD.N (v2026.12.17.0), optionally with a pre-release suffix (v2026.12.17.0-rc.1)"
+            exit 1
+          fi
+
+          # GoReleaser's tag-at-HEAD check: the checkout must be the tag.
+          if ! git describe --exact-match --tags --match "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::HEAD ($(git rev-parse --short HEAD)) is not tagged $RELEASE_TAG; refusing to release it"
+            exit 1
+          fi
+
+          # GoReleaser's dirty-tree check: nothing modified or untracked.
+          dirty=$(git status --porcelain)
+          if [ -n "$dirty" ]; then
+            printf '%s\n' "$dirty"
+            echo "::error::The git working tree is dirty (files above); refusing to release"
+            exit 1
+          fi
+
+          # `prerelease: auto` in .goreleaser.yaml needs a semver tag, so it
+          # never fires for CalVer. A suffixed tag gets a copy of the config
+          # with `prerelease: true` instead. The copy lives outside the
+          # checkout so the tree stays clean; goreleaser resolves the paths
+          # in it against the working directory, not the file's location.
+          config=.goreleaser.yaml
+          if [[ $RELEASE_TAG == *-* ]]; then
+            # Forward slashes (D:/a/_temp/...): the path is passed through
+            # the action's `args` string, so keep backslashes out of it.
+            config="${RUNNER_TEMP//\\//}/goreleaser-prerelease.yaml"
+            sed -E 's/^  prerelease: .*$/  prerelease: true/' .goreleaser.yaml > "$config"
+            if [ "$(grep -cE '^  prerelease: true$' "$config")" -ne 1 ]; then
+              echo "::error::Could not set release.prerelease to true in $config"
+              exit 1
+            fi
+            echo "$RELEASE_TAG has a pre-release suffix: publishing it as a GitHub pre-release"
+          fi
+          echo "config=$config" >> "$GITHUB_OUTPUT"
+
       - name: Build release artifacts for version preflight
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean --skip=publish
+          args: release --clean --skip=publish,validate --config ${{ steps.release.outputs.config }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -329,10 +386,24 @@ jobs:
             throw "Expected '$expected', got '$output'"
           }
 
+      # --skip=validate below means GoReleaser will not re-check the tree
+      # itself; make sure the preflight (its go mod tidy hook included) left
+      # nothing behind. dist/ is gitignored.
+      - name: Working tree still clean before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          dirty=$(git status --porcelain)
+          if [ -n "$dirty" ]; then
+            printf '%s\n' "$dirty"
+            echo "::error::The preflight build changed the working tree (files above); refusing to publish"
+            exit 1
+          fi
+
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --skip=validate --config ${{ steps.release.outputs.config }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

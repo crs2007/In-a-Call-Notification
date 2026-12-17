@@ -30,7 +30,7 @@ import (
 	"github.com/crs2007/callmqtt/internal/supervisor"
 )
 
-// version is overridden at build time with -ldflags "-X main.version=v0.1.0".
+// version is overridden at build time with -ldflags "-X main.version=2026.12.17.0".
 var version = "dev"
 
 // appTitle is the user-facing name: the title of every dialog the GUI build

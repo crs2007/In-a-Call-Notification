@@ -75,9 +75,15 @@ release:
   github:
     owner: crs2007
     name: In-a-Call-Notification
-  # Tags with a semver prerelease suffix (-alpha.N, -beta.N, -rc.N) are
-  # marked as GitHub "pre-release" automatically, so alpha testers don't
-  # mistake a build for the stable "Latest" release.
+  # Tags with a pre-release suffix (v2026.12.17.0-rc.1, -alpha.N, -beta.N)
+  # are published as a GitHub "pre-release", so alpha testers don't mistake
+  # a build for the stable "Latest" release. `auto` alone cannot do that
+  # here: it needs a tag that parses as semver, and a 4-part CalVer tag
+  # (vYYYY.MM.DD.N) does not, so it never marks one. release.yml therefore
+  # hands goreleaser a copy of this file with this line rewritten to
+  # `prerelease: true` for a suffixed tag (and runs it with --skip=validate,
+  # re-doing the checks that skips). Keep the key on one line at this
+  # two-space indent: release.yml rewrites it with sed.
   prerelease: auto
   extra_files:
     - glob: macos-assets/callmqtt_*_darwin_universal.zip

@@ -4,7 +4,7 @@
 #   scripts/make-app.sh <binary> <version> <outdir>
 #
 #   <binary>   the (universal) callmqtt executable
-#   <version>  release version, with or without a leading "v" (e.g. 0.2.0)
+#   <version>  release version, with or without a leading "v" (e.g. 2026.12.17.0)
 #   <outdir>   directory in which the .app is created (created if missing,
 #              an existing bundle of the same name is replaced)
 #
@@ -33,7 +33,8 @@ app="$outdir/$app_name"
 
 [[ -f $binary ]] || { echo "binary not found: $binary" >&2; exit 1; }
 [[ -n $version ]] || { echo "empty version" >&2; exit 1; }
-# The version is substituted into XML and sed; allow only semver-ish text.
+# The version is substituted into XML and sed; allow only version-like text
+# (CalVer 2026.12.17.0, a -rc.1 suffix, the CI dry run's 0.0.0-ci).
 if [[ ! $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
   echo "refusing odd-looking version: $version" >&2
   exit 1

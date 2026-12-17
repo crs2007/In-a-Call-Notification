@@ -36,11 +36,15 @@ extra file so one `checksums.txt` covers all three. **No MSI installer in v0.1**
 day and saves a user thirty seconds.
 
 `release.yml` runs on **every push to `main`**: a `version` job computes the
-next semver tag from the latest `v*` tag (patch by default, `[minor]` /
-`[major]` commit-subject markers, `[skip release]` to opt out, pre-releases
-promoted to their base version), pushes it, and the `goreleaser` job — gated by
-`go vet` + `go test -race` — builds and publishes the assets for that tag.
-Hand-pushed `v*` tags (e.g. `-alpha.N`) still release as-is. Keep these three
+next date-based CalVer tag, `vYYYY.MM.DD.N` (Israel date; `N` counts that
+day's stable releases from 0, so a pre-release is promoted to its base
+version; `[skip release]` in the commit subject opts out), pushes it, and the
+`goreleaser` job — gated by `go vet` + `go test -race` — builds and publishes
+the assets for that tag. GoReleaser can't parse a 4-part tag as semver, so it
+runs with `--skip=validate` and the workflow re-does the tag-format,
+clean-tree and tag-at-HEAD checks itself. Hand-pushed `v*` tags (e.g.
+`v2026.12.17.0-rc.1`) still release as-is, as a GitHub pre-release when
+suffixed. Keep these three
 in sync whenever the flow changes: `release.yml`, the *Release process*
 section of `CLAUDE.md`, and the *Contributing* paragraph in README.
 
