@@ -40,7 +40,9 @@
   - `workflow_dispatch` on the Release workflow offers a `bump` input
     (patch/minor/major) for an on-demand release without a new commit.
 - **Before pushing to `main`, always:** run `go vet ./...` and
-  `go test -race ./...` locally (the `verify` job re-runs these plus the tidy
+  `go test -race ./...` locally — and, if the change touches
+  `third_party/systray` (the patched tray library, a separate module that
+  `./...` never reaches), the same two from inside that directory (the `verify` job re-runs these plus the tidy
   check and tray builds, and `verify-macos` re-runs them on macOS plus a
   packaging dry run of the `.app`, *before* the tag is pushed, so a red build consumes no
   version; if publishing itself fails after tagging, re-run the workflow — a

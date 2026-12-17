@@ -59,6 +59,16 @@ jobs:
       - name: go test -race
         run: go test -race ./...
 
+      # The patched tray library is its own module, which `./...` never
+      # reaches; it ships inside every tray build, so it is gated too.
+      - name: go vet (third_party/systray)
+        working-directory: third_party/systray
+        run: go vet ./...
+
+      - name: go test -race (third_party/systray)
+        working-directory: third_party/systray
+        run: go test -race ./...
+
       # GoReleaser's before-hook runs `go mod tidy`; if that changes anything
       # the publish pass refuses to run on a dirty tree. Fail here with a
       # readable reason instead.

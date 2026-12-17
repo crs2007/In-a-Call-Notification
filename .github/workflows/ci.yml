@@ -39,6 +39,17 @@ jobs:
       - name: go test -race
         run: go test -race ./...
 
+      # The patched tray library is its own module, so `./...` above never
+      # reaches it. Its Windows tests drive the real notification area (and
+      # skip when the runner has none).
+      - name: go vet (third_party/systray)
+        working-directory: third_party/systray
+        run: go vet ./...
+
+      - name: go test -race (third_party/systray)
+        working-directory: third_party/systray
+        run: go test -race ./...
+
       - name: cross-compile windows/arm64 (build check only, tray tag as shipped)
         run: go build -tags tray ./...
         env:

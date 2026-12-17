@@ -153,6 +153,10 @@ func run() error {
 		return err
 	}
 	defer closeLog()
+	// The tray library and platform adapters log through slog's default
+	// logger. Without this, their output — e.g. the shell rejecting a tray
+	// icon update — goes to a stderr no GUI build has.
+	slog.SetDefault(log)
 
 	if cfg.PasswordIsLiteral() {
 		log.Warn("mqtt password is written directly in the config file; " + literalPasswordAdvice)

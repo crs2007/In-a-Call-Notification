@@ -244,11 +244,18 @@ var taskbarCreatedMsg uint32
 
 // win32Tray implements PlatformTray using Shell_NotifyIconW.
 type win32Tray struct {
-	hwnd     uintptr // hidden window for tray callbacks
-	uid      uint32  // icon ID passed to Shell_NotifyIconW
+	hwnd  uintptr // hidden window for tray callbacks
+	uid   uint32  // icon ID passed to Shell_NotifyIconW
+	hmenu uintptr // current HMENU handle for context menu
+
+	// mu guards the icon state below. The setters run on the caller's
+	// goroutine, while TaskbarCreated, theme changes and WM_DESTROY arrive on
+	// the message-loop thread.
+	mu       sync.Mutex
 	hicon    uintptr // current HICON handle
-	hmenu    uintptr // current HMENU handle for context menu
-	visible  bool    // whether icon has been added to tray
+	visible  bool    // Show was called and Hide was not: the icon belongs in the tray
+	added    bool    // the shell accepted the last add/modify, so it holds the icon
+	syncFail bool    // the last sync failed; logged once, not on every retry
 	iconData []byte  // stored PNG for explorer crash recovery (light mode icon)
 	iconDark []byte  // dark mode icon PNG for automatic theme switching
 	tooltip  string  // stored tooltip for explorer crash recovery
@@ -388,29 +395,44 @@ func (t *win32Tray) SetIcon(png []byte) error {
 		return fmt.Errorf("empty icon data")
 	}
 
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	// Store PNG for explorer crash recovery and theme switching.
 	t.iconData = png
 
-	return t.applyIcon(png)
+	return t.applyIconLocked(png)
 }
 
 // SetDarkModeIcon sets an alternative icon displayed when Windows is in dark mode.
 // If the system is currently in dark mode and the tray is visible, the icon
 // switches immediately.
 func (t *win32Tray) SetDarkModeIcon(png []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	t.iconDark = png
 
 	// If currently in dark mode and visible, switch immediately.
 	if t.visible && len(png) > 0 && isSystemDarkMode() {
-		return t.applyIcon(png)
+		return t.applyIconLocked(png)
 	}
 
 	return nil
 }
 
-// applyIcon converts PNG bytes to HICON and sets it as the current tray icon.
+// applyIconLocked makes png the current tray icon and pushes it to the shell.
 // Reused by SetIcon, SetDarkModeIcon, and theme switching logic.
-func (t *win32Tray) applyIcon(png []byte) error {
+func (t *win32Tray) applyIconLocked(png []byte) error {
+	if err := t.setHICONLocked(png); err != nil {
+		return err
+	}
+	return t.syncLocked()
+}
+
+// setHICONLocked converts png to the HICON the next sync sends, releasing the
+// previous one. The shell keeps its own copy of whatever it was last given.
+func (t *win32Tray) setHICONLocked(png []byte) error {
 	if len(png) == 0 {
 		return fmt.Errorf("empty icon data")
 	}
@@ -427,24 +449,16 @@ func (t *win32Tray) applyIcon(png []byte) error {
 		}
 	}
 	t.hicon = hicon
-
-	// If already visible, update the icon in the tray.
-	if t.visible {
-		return t.modifyIcon()
-	}
-
 	return nil
 }
 
 // SetTooltip sets the hover tooltip text.
 func (t *win32Tray) SetTooltip(text string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	t.tooltip = text
-
-	if t.visible {
-		return t.modifyIcon()
-	}
-
-	return nil
+	return t.syncLocked()
 }
 
 // SetMenu stores the menu for context menu display on right-click.
@@ -479,6 +493,9 @@ func (t *win32Tray) SetMenu(menu *Menu) error {
 // Uses Shell_NotifyIconW with NIM_MODIFY and NIF_INFO flag.
 // Title is limited to 63 characters, message to 255 characters (Win32 limits).
 func (t *win32Tray) ShowNotification(title, message string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	if !t.visible {
 		return fmt.Errorf("tray icon not visible, call Show() first")
 	}
@@ -525,41 +542,46 @@ func (t *win32Tray) ShowNotification(title, message string) error {
 
 // Show adds the icon to the system tray notification area.
 // If a dark mode icon is set, the initial icon is chosen based on the
-// current system theme (dark or light).
+// current system theme (dark or light). If the shell is not ready to take
+// the icon yet (e.g. at sign-in), the icon stays wanted and the next update
+// or TaskbarCreated adds it.
 func (t *win32Tray) Show() error {
-	if t.visible {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.visible && t.added {
 		return nil
 	}
-
-	nid := t.makeNID()
-	nid.uFlags = nifMessage | nifIcon | nifTip | nifShowTip
-
-	ret, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
-	if ret == 0 {
-		return fmt.Errorf("Shell_NotifyIconW NIM_ADD failed")
-	}
-
-	// Set NOTIFYICON_VERSION_4 for proper event behavior.
-	nid.uVersion = notifyIconVersion4
-	ret, _, _ = procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(&nid)))
-	if ret == 0 {
-		slog.Warn("Shell_NotifyIconW NIM_SETVERSION failed, falling back to legacy behavior")
-	}
-
 	t.visible = true
 
 	// Apply the correct icon for the current system theme.
 	// This handles the case where dark mode icon was set before Show().
-	t.updateIconForTheme()
+	if png := t.themeIcon(); len(png) > 0 {
+		if err := t.setHICONLocked(png); err != nil {
+			slog.Warn("systray: theme icon on Show failed", "dark", isSystemDarkMode(), "err", err)
+		}
+	}
 
-	return nil
+	return t.syncLocked()
 }
 
 // Hide removes the icon from the tray without destroying the window.
 func (t *win32Tray) Hide() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.hideLocked()
+}
+
+func (t *win32Tray) hideLocked() error {
 	if !t.visible {
 		return nil
 	}
+	// Stop wanting the icon even if the delete fails, so no later update
+	// puts it back.
+	t.visible = false
+	wasAdded := t.added
+	t.added = false
 
 	nid := notifyIconData{
 		cbSize: uint32(unsafe.Sizeof(notifyIconData{})),
@@ -567,12 +589,13 @@ func (t *win32Tray) Hide() error {
 		uID:    t.uid,
 	}
 
+	// Delete even when no add was confirmed: an add that timed out may still
+	// have landed. Only an icon the shell confirmed makes a failure an error.
 	ret, _, _ := procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
-	if ret == 0 {
+	if ret == 0 && wasAdded {
 		return fmt.Errorf("Shell_NotifyIconW NIM_DELETE failed")
 	}
 
-	t.visible = false
 	return nil
 }
 
@@ -580,7 +603,10 @@ func (t *win32Tray) Hide() error {
 // Uses Shell_NotifyIconGetRect (Windows 7+). Returns (0,0,0,0) if the
 // function is unavailable or the icon position cannot be determined.
 func (t *win32Tray) Bounds() (int, int, int, int) {
-	if !t.visible {
+	t.mu.Lock()
+	visible := t.visible
+	t.mu.Unlock()
+	if !visible {
 		return 0, 0, 0, 0
 	}
 
@@ -635,10 +661,8 @@ func (t *win32Tray) Run() error {
 // window's thread where DestroyWindow is called via WM_DESTROY handler.
 func (t *win32Tray) Destroy() {
 	// Remove icon from tray.
-	if t.visible {
-		if err := t.Hide(); err != nil {
-			slog.Warn("systray: Hide during Destroy failed", "err", err)
-		}
+	if err := t.Hide(); err != nil {
+		slog.Warn("systray: Hide during Destroy failed", "err", err)
 	}
 
 	// Post WM_CLOSE to the window. This is thread-safe (PostMessage works from
@@ -678,45 +702,98 @@ func (t *win32Tray) makeNID() notifyIconData {
 	return nid
 }
 
-// modifyIcon sends NIM_MODIFY to update the icon/tooltip in the tray.
-func (t *win32Tray) modifyIcon() error {
-	nid := t.makeNID()
-	nid.uFlags = nifMessage | nifIcon | nifTip | nifShowTip
+// syncFlags are the fields every sync sends, so a single successful
+// command leaves the shell with the current icon and tooltip together.
+const syncFlags = nifMessage | nifIcon | nifTip | nifShowTip
 
-	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
-	if ret == 0 {
-		return fmt.Errorf("Shell_NotifyIconW NIM_MODIFY failed")
-	}
-
-	return nil
+// syncLocked makes the shell's copy of the icon and tooltip match the stored
+// ones. See pushLocked.
+func (t *win32Tray) syncLocked() error {
+	_, err := t.pushLocked()
+	return err
 }
 
-// reAddIcon re-creates the tray icon after explorer.exe crash/restart.
-// Selects the correct icon (dark or light) based on the current theme.
+// pushLocked sends the stored icon and tooltip to the shell and reports which
+// command the shell accepted ("add" or "modify"; "" when hidden).
+//
+// The shell's copy is a cache that can be lost or refused at any time:
+// explorer.exe restarts and forgets every icon, TaskbarCreated is also
+// broadcast while the icon still exists (at sign-in, on DPI or display
+// changes), and a call can time out while Explorer is busy. So no single
+// command is trusted: a failed NIM_MODIFY falls back to NIM_ADD (the shell
+// lost the icon) and a failed NIM_ADD to NIM_MODIFY (the shell still has
+// it). If both fail the icon stays wanted and the next update retries, so a
+// failure can delay what the tray shows but never freeze it.
+func (t *win32Tray) pushLocked() (string, error) {
+	if !t.visible {
+		return "", nil
+	}
+
+	nid := t.makeNID()
+	nid.uFlags = syncFlags
+
+	ops := [2]uintptr{nimModify, nimAdd}
+	if !t.added {
+		ops = [2]uintptr{nimAdd, nimModify}
+	}
+	for _, op := range ops {
+		if ret, _, _ := procShellNotifyIconW.Call(op, uintptr(unsafe.Pointer(&nid))); ret == 0 {
+			continue
+		}
+		if op == nimAdd {
+			// A newly added icon starts at version 0. Set NOTIFYICON_VERSION_4 for
+			// proper event behavior.
+			version := nid
+			version.uVersion = notifyIconVersion4
+			if ret, _, _ := procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(&version))); ret == 0 {
+				slog.Warn("Shell_NotifyIconW NIM_SETVERSION failed, falling back to legacy behavior")
+			}
+		}
+		if t.syncFail {
+			slog.Info("systray: tray icon back in sync with the shell")
+			t.syncFail = false
+		}
+		t.added = true
+		if op == nimAdd {
+			return "add", nil
+		}
+		return "modify", nil
+	}
+
+	t.added = false
+	err := fmt.Errorf("Shell_NotifyIconW NIM_ADD and NIM_MODIFY both failed")
+	if !t.syncFail {
+		slog.Warn("systray: shell rejected the tray icon; retrying on the next update", "err", err)
+		t.syncFail = true
+	}
+	return "", err
+}
+
+// reAddIcon answers TaskbarCreated. The icon is rebuilt for the theme and the
+// current DPI, then pushed with an add that falls back to a modify, because
+// the broadcast does not mean the shell lost the icon: a bare NIM_ADD fails
+// when it did not, and must not stop later updates from reaching the shell.
 func (t *win32Tray) reAddIcon() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	if !t.visible {
 		return
 	}
 
-	// Re-create HICON from the theme-appropriate stored PNG.
-	if t.hicon == 0 {
-		iconPNG := t.themeIcon()
-		if len(iconPNG) == 0 {
-			return
+	if png := t.themeIcon(); len(png) > 0 {
+		if err := t.setHICONLocked(png); err != nil {
+			slog.Warn("systray: re-create HICON after TaskbarCreated failed", "err", err)
 		}
-		hicon, err := pngToHICON(iconPNG)
-		if err != nil {
-			slog.Warn("systray: re-create HICON after explorer restart failed", "err", err)
-			return
-		}
-		t.hicon = hicon
 	}
 
-	// Force visible=false so Show() will NIM_ADD again.
-	t.visible = false
-	if err := t.Show(); err != nil {
-		slog.Warn("systray: re-add icon after explorer restart failed", "err", err)
+	t.added = false
+	op, err := t.pushLocked()
+	if err != nil {
+		slog.Warn("systray: re-add icon after TaskbarCreated failed", "err", err)
+		return
 	}
+	slog.Debug("systray: tray icon re-synced after TaskbarCreated", "op", op)
 }
 
 // --- Menu construction ---
@@ -929,10 +1006,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		delete(trayRegistry, hwnd)
 		lastTray := shouldStopWin32MessageLoop(len(trayRegistry))
 		trayMu.Unlock()
+		t.mu.Lock()
 		if t.hicon != 0 {
 			procDestroyIcon.Call(t.hicon)
 			t.hicon = 0
 		}
+		t.mu.Unlock()
 		if t.hmenu != 0 {
 			procDestroyMenu.Call(t.hmenu)
 			t.hmenu = 0
@@ -1087,19 +1166,22 @@ func isImmersiveColorSet(lParam uintptr) bool {
 // updateIconForTheme switches the tray icon based on the current system theme.
 // Uses the dark icon in dark mode (if set), otherwise the light (default) icon.
 func (t *win32Tray) updateIconForTheme() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	iconPNG := t.themeIcon()
 	if len(iconPNG) == 0 {
 		return
 	}
 
-	if err := t.applyIcon(iconPNG); err != nil {
+	if err := t.applyIconLocked(iconPNG); err != nil {
 		slog.Warn("systray: theme icon switch failed", "dark", isSystemDarkMode(), "err", err)
 	}
 }
 
 // themeIcon returns the appropriate icon PNG for the current system theme.
 // Returns the dark icon if dark mode is active and a dark icon is set,
-// otherwise the light (default) icon.
+// otherwise the light (default) icon. The caller holds t.mu.
 func (t *win32Tray) themeIcon() []byte {
 	if isSystemDarkMode() && len(t.iconDark) > 0 {
 		return t.iconDark
